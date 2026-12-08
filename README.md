@@ -4,6 +4,8 @@
 
 **A small systems language with an explicit memory model, compiled from scratch to native x86-64 Mach-O.**
 
+**[Website](https://solidify-lang.github.io) · [Specification](Solidify.md) · [Examples](examples/)**
+
 Solidify is an experiment in building a complete language toolchain without borrowing a backend: its own lexer, parser, macro expander, x86-64 assembler and Mach-O linker. The bootstrap compiler is written in Solidity and runs off-chain; the long-term goal is a self-hosted compiler written in Solidify itself.
 
 ```solidify
