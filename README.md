@@ -1,5 +1,7 @@
 # Solidify
 
+[![ci](https://github.com/solidify-lang/solidify/actions/workflows/ci.yml/badge.svg)](https://github.com/solidify-lang/solidify/actions/workflows/ci.yml)
+
 **A small systems language with an explicit memory model, compiled from scratch to native x86-64 Mach-O.**
 
 Solidify is an experiment in building a complete language toolchain without borrowing a backend: its own lexer, parser, macro expander, x86-64 assembler and Mach-O linker. The bootstrap compiler is written in Solidity and runs off-chain; the long-term goal is a self-hosted compiler written in Solidify itself.
