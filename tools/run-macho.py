@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Test-only x86-64 emulator for Solidify Mach-O output.
+
+Maps the whole image at 0x100000000 so RIP-relative references are valid,
+runs from LC_MAIN, and treats the stub's macOS `exit` syscall as the end of
+the program. Exit status is the value in EDI.
+
+Usage: python tools/run-macho.py out/hello.out [--expect N] [--trace]
+"""
+import argparse
+import struct
+import sys
+
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE, UC_HOOK_INSN, UcError
+from unicorn.x86_const import (
+    UC_X86_REG_RSP, UC_X86_REG_RIP, UC_X86_REG_EDI, UC_X86_REG_EAX,
+    UC_X86_REG_RSI, UC_X86_REG_RDX, UC_X86_REG_RAX, UC_X86_REG_RBX,
+    UC_X86_REG_RCX, UC_X86_REG_RDI, UC_X86_REG_R8, UC_X86_REG_R9,
+    UC_X86_REG_R10, UC_X86_INS_SYSCALL,
+)
+
+IMAGE_BASE = 0x100000000
+STACK_BASE = 0x700000000000
+STACK_SIZE = 0x100000
+
+
+def u32(b, o):
+    return struct.unpack_from("<I", b, o)[0]
+
+
+def load(path):
+    b = open(path, "rb").read()
+    if u32(b, 0) != 0xFEEDFACF:
+        raise SystemExit(f"not a Mach-O: {path}")
+    ncmds = u32(b, 16)
+    off = 32
+    entry = None
+    text_off = text_size = 0
+    for _ in range(ncmds):
+        cmd = u32(b, off)
+        size = u32(b, off + 4)
+        if cmd == 0x28:  # LC_MAIN
+            entry = u32(b, off + 8)
+        elif cmd == 0x19:  # LC_SEGMENT_64
+            nsects = u32(b, off + 64)
+            s = off + 72
+            for _ in range(nsects):
+                name = b[s:s + 16].split(b"\0")[0]
+                if name == b"__text":
+                    text_size = u32(b, s + 40)
+                    text_off = u32(b, s + 48)
+                s += 80
+        off += size
+    if entry is None:
+        raise SystemExit("no LC_MAIN")
+    return b, entry, text_off, text_size
+
+
+def run(path, expect=None, trace=False):
+    image, entry, text_off, text_size = load(path)
+
+    uc = Uc(UC_ARCH_X86, UC_MODE_64)
+    page = 0x1000
+    size = (len(image) + page - 1) // page * page
+    uc.mem_map(IMAGE_BASE, size, 7)
+    uc.mem_write(IMAGE_BASE, image)
+
+    uc.mem_map(STACK_BASE, STACK_SIZE, 7)
+    uc.reg_write(UC_X86_REG_RSP, STACK_BASE + STACK_SIZE - 0x100)
+
+    start = IMAGE_BASE + entry
+    stop = start + 14  # the stub's `syscall`
+    state = {"status": 0, "steps": 0, "heap": 0x200000000, "files": {}, "nextfd": 3}
+
+    def on_code(uc, address, size_, _):
+        state["steps"] += 1
+        if address == stop:
+            state["status"] = uc.reg_read(UC_X86_REG_EDI)
+            uc.emu_stop()
+
+    def on_syscall(uc, _):
+        nr = uc.reg_read(UC_X86_REG_EAX) & 0xFFFFFFFF
+        if nr == 0x2000001:  # exit
+            state["status"] = uc.reg_read(UC_X86_REG_EDI)
+            uc.emu_stop()
+        elif nr == 0x20000C5:  # mmap
+            size = uc.reg_read(UC_X86_REG_RSI)
+            size = (size + 0xFFF) & ~0xFFF
+            base = state["heap"]
+            uc.mem_map(base, size, 7)
+            state["heap"] += size
+            uc.reg_write(UC_X86_REG_RAX, base)
+        elif nr == 0x2000004:  # write
+            fd = uc.reg_read(UC_X86_REG_EDI)
+            buf = uc.reg_read(UC_X86_REG_RSI)
+            n = uc.reg_read(UC_X86_REG_RDX)
+            data = bytes(uc.mem_read(buf, n))
+            if fd in state["files"]:
+                state["files"][fd].write(data)
+                state["files"][fd].flush()
+            elif fd == 2:
+                sys.stderr.buffer.write(data)
+                sys.stderr.buffer.flush()
+            else:
+                sys.stdout.buffer.write(data)
+                sys.stdout.buffer.flush()
+            uc.reg_write(UC_X86_REG_RAX, n)
+        elif nr == 0x2000003:  # read
+            fd = uc.reg_read(UC_X86_REG_EDI)
+            buf = uc.reg_read(UC_X86_REG_RSI)
+            n = uc.reg_read(UC_X86_REG_RDX)
+            if fd in state["files"]:
+                data = state["files"][fd].read(n)
+                uc.mem_write(buf, data)
+                uc.reg_write(UC_X86_REG_RAX, len(data))
+            else:
+                uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+        elif nr == 0x2000005:  # open
+            ptr = uc.reg_read(UC_X86_REG_RDI)
+            flags = uc.reg_read(UC_X86_REG_RSI)
+            raw = b""
+            while True:
+                ch = bytes(uc.mem_read(ptr + len(raw), 1))
+                if ch == b"\0":
+                    break
+                raw += ch
+            path = raw.decode("utf-8", "replace")
+            mode = "wb" if flags & 0x601 else "rb"
+            try:
+                f = open(path, mode)
+            except OSError:
+                if trace: print(f"  open {path!r} -> ENOENT")
+                uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+            else:
+                fd = state["nextfd"]
+                state["nextfd"] += 1
+                state["files"][fd] = f
+                if trace: print(f"  open {path!r} -> fd {fd}")
+                uc.reg_write(UC_X86_REG_RAX, fd)
+        elif nr == 0x2000006:  # close
+            fd = uc.reg_read(UC_X86_REG_EDI)
+            f = state["files"].pop(fd, None)
+            if f is not None:
+                f.close()
+                uc.reg_write(UC_X86_REG_RAX, 0)
+            else:
+                uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+        else:
+            uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+
+    uc.hook_add(UC_HOOK_CODE, on_code, None, start, stop + 1)
+    uc.hook_add(UC_HOOK_INSN, on_syscall, None, 1, 0, UC_X86_INS_SYSCALL)
+    try:
+        uc.emu_start(start, IMAGE_BASE + len(image), count=5_000_000)
+    except UcError as e:
+        pc = uc.reg_read(UC_X86_REG_RIP)
+        regs = " ".join(
+            f"{n}=0x{uc.reg_read(r):x}"
+            for n, r in [("rax", UC_X86_REG_RAX), ("rbx", UC_X86_REG_RBX),
+                         ("rcx", UC_X86_REG_RCX), ("rdx", UC_X86_REG_RDX),
+                         ("r8", UC_X86_REG_R8), ("r9", UC_X86_REG_R9),
+                         ("r10", UC_X86_REG_R10)]
+        )
+        raise SystemExit(f"emulation fault: {e} at 0x{pc:x} (entry 0x{start:x})\n  {regs}")
+
+    status = state["status"]
+    name = path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    if trace:
+        print(f"{name}: steps={state['steps']} entry=0x{entry:x} text={text_size}")
+    if expect is not None and status != expect:
+        print(f"{name:<18} exit={status}  EXPECTED {expect}")
+        return 1
+    print(f"{name:<18} exit={status}" + ("  OK" if expect is not None else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("file")
+    ap.add_argument("--expect", type=int, default=None)
+    ap.add_argument("--trace", action="store_true")
+    a = ap.parse_args()
+    sys.exit(run(a.file, a.expect, a.trace))

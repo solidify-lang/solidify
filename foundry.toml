@@ -1,0 +1,9 @@
+[profile.default]
+src = "src"
+test = "src"
+out = "out/foundry"
+solc = "tools/bin/solc.exe"
+optimizer = true
+optimizer_runs = 1
+via_ir = false
+offline = true

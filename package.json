@@ -1,0 +1,13 @@
+{
+  "name": "solidify-bootstrap",
+  "version": "0.3-aot-macho",
+  "private": true,
+  "description": "Solidify compiler in Solidity with an x86-64 assembler and Mach-O linker",
+  "scripts": {
+    "check": "forge build",
+    "test": "forge test",
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-aot.ps1",
+    "check:macho": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-macho.ps1",
+    "test:aot": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-aot.ps1"
+  }
+}

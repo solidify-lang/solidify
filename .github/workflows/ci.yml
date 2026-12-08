@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install emulator dependency
+        run: python -m pip install --disable-pip-version-check unicorn
+
+      - name: Install native toolchain
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/install-foundry.ps1
+
+      - name: Compiler unit tests
+        shell: powershell
+        run: tools/bin/forge.exe test
+
+      - name: Native backend tests
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-aot.ps1 -NoCache
+
+      - name: Tour (100 programs)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-tour.ps1
+
+      - name: Parser diff
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/parser-diff.ps1
+
+      - name: Mach-O layout
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-macho.ps1

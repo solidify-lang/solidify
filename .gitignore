@@ -1,0 +1,21 @@
+# build output
+out/
+cache/
+.solidify-cache/
+
+# downloaded toolchain
+tools/bin/
+
+# Python
+__pycache__/
+*.pyc
+
+# scratch
+scratch/
+trace.txt
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

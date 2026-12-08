@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import "./AOT.sol";
+
+contract AOTTest {
+    SolidifyAOT internal aot;
+
+    constructor() {
+        aot = new SolidifyAOT();
+    }
+
+    function u32(bytes memory b, uint o) internal pure returns (uint32 v) {
+        v = uint32(uint8(b[o]))
+          | (uint32(uint8(b[o + 1])) << 8)
+          | (uint32(uint8(b[o + 2])) << 16)
+          | (uint32(uint8(b[o + 3])) << 24);
+    }
+
+    function u64(bytes memory b, uint o) internal pure returns (uint64 v) {
+        v = uint64(u32(b, o)) | (uint64(u32(b, o + 4)) << 32);
+    }
+
+    function testHelloIsMachO() public view {
+        SolidifyAOT.Result memory r = aot.build(
+            bytes('export func main() -> void { let x = 1 + 2; }')
+        );
+        bytes memory m = r.macho;
+
+        require(r.diagnostics == 0, "no diagnostics");
+        require(r.codeBytes > 0, "emitted code");
+        require(m.length >= 480, "file has content");
+
+        require(u32(m, 0) == 0xfeedfacf, "MH_MAGIC_64");
+        require(u32(m, 4) == 0x01000007, "CPU_TYPE_X86_64");
+        require(u32(m, 8) == 3, "CPU_SUBTYPE_X86_64_ALL");
+        require(u32(m, 12) == 2, "MH_EXECUTE");
+        require(u32(m, 16) == 6, "six load commands");
+
+        uint32 sizeofcmds = u32(m, 20);
+        require(32 + sizeofcmds <= m.length, "commands fit");
+
+        uint off = 32;
+        uint32 textOff = 0;
+        uint32 textSize = 0;
+        uint32 entry = 0;
+        bool sawMain = false;
+        bool sawSeg = false;
+
+        for (uint i = 0; i < 6; i++) {
+            uint32 cmd = u32(m, off);
+            uint32 cs = u32(m, off + 4);
+            require(cs >= 8 && off + cs <= m.length, "command bounds");
+
+            if (cmd == 0x19) { // LC_SEGMENT_64
+                sawSeg = true;
+                uint32 nsects = u32(m, off + 64);
+                require(nsects == 2, "two sections");
+                textOff = u32(m, off + 72 + 48);
+                textSize = u32(m, off + 72 + 40);
+            } else if (cmd == 0x28) { // LC_MAIN
+                entry = u32(m, off + 8);
+                sawMain = true;
+            } else if (cmd == 0x0f) { // LC_LOAD_DYLINKER
+                uint32 nameOff = u32(m, off + 8);
+                require(nameOff == 12, "lc_str offset");
+                require(m[off + nameOff] == "/", "dyld path");
+            }
+            off += cs;
+        }
+
+        require(sawSeg && sawMain, "segment and entry");
+        require(off == 32 + sizeofcmds, "command stream length");
+        require(textSize > 0 && textOff + textSize <= m.length, "text bounds");
+        require(entry == textOff, "entry at _start");
+        require(m[entry] == 0x31 && m[entry + 1] == 0xed, "xor ebp,ebp stub");
+    }
+
+    function testStatsHasCanonicalLayout() public view {
+        uint32[] memory s = aot.stats(bytes(
+            "export func main() -> int { let x = 1; return x; }"
+        ));
+        require(s.length == 45, "45 canonical slots");
+        require(s[0] == 1, "program");
+        require(s[2] == 1, "func");
+        require(s[3] == 0, "no params");
+        require(s[5] == 1, "body block");
+        require(s[6] == 1, "let");
+        require(s[7] == 1, "return");
+        require(s[12] == 1, "one name");
+        require(s[13] == 1, "one int literal");
+    }
+
+    function testStatsCoverNewGrammar() public view {
+        uint32[] memory s = aot.stats(bytes(
+            "type E = enum { A, B(n: int) };"
+            "errors Net = { Timeout, Broken };"
+            "interface I { go(self) -> int; }"
+            "impl I for E { func go(self: *E) -> int { return 1; } }"
+            "func pick(e: E) -> int {"
+            "  match e { A => 0, B(n) => n, }"
+            "  return 7;"
+            "}"
+            "func risky(x: int!! Net) -> int {"
+            "  let r = probe(x) rescue |e| { return 0; };"
+            "  return !r;"
+            "}"
+            "export func main() -> int {"
+            "  after pick(1);"
+            "  after_err pick(2);"
+            "  raise 3;"
+            "  return pick(none);"
+            "}"
+        ));
+        require(s.length == 45, "45 canonical slots");
+        require(s[32] == 1, "interface");
+        require(s[33] == 1, "signature");
+        require(s[34] == 1, "impl");
+        require(s[35] == 1, "enum shape");
+        require(s[36] == 2, "enum tags");
+        require(s[37] == 1, "error set");
+        require(s[38] == 1, "match");
+        require(s[39] == 2, "match arms");
+        require(s[40] == 2, "after forms");
+        require(s[41] == 1, "raise");
+        require(s[42] == 1, "rescue");
+        require(s[43] == 1, "lift");
+        require(s[44] == 1, "type error");
+    }
+
+    function testBadSourceStaysWellFormed() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes("func ???"));
+        require(r.diagnostics > 0, "reports problems");
+        require(r.macho.length == 0, "no executable on hard failure");
+    }
+
+    function testMacroExpandsBeforeCodegen() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "macro twice(x) => quote (unquote(x) * 2);"
+            "export func main() -> int { return twice(21); }"
+        ));
+        require(r.diagnostics == 0, "macro expands cleanly");
+        require(r.codeBytes > 0, "emitted code");
+        require(r.macho.length > 0, "built executable");
+    }
+
+    function testMacroArityIsDiagnosed() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "macro one(x) => quote (unquote(x));"
+            "export func main() -> int { return one(1, 2); }"
+        ));
+        require(r.diagnostics > 0, "arity error reported");
+        require(r.macho.length == 0, "no executable on macro error");
+    }
+
+    function testUnknownUnquoteIsDiagnosed() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "macro broken(a) => quote (unquote(nope));"
+            "export func main() -> int { return broken(1); }"
+        ));
+        require(r.diagnostics > 0, "unknown hole reported");
+        require(r.macho.length == 0, "no executable on macro error");
+    }
+}
