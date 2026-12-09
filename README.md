@@ -158,7 +158,8 @@ Read the full architecture in [docs/how-it-works.md](docs/how-it-works.md).
 
 ```
 src/        Solidity bootstrap: Lexer, Parser, Ast, Macro, Asm, Link, MachO, AOT
-std/        standard library in Solidify: io, str, math, mem, sort, assert
+std/        standard library in Solidify: io, str, math, mem, sort, assert, buf
+native/     assembler, linker and subset translator written in Solidify
 tools/      build, test, emulator and parser-diff scripts
 tests/      self-checking programs (exit 42 = success) and fixtures
 examples/   9 showcase programs + examples/tour/ with 100 numbered programs
@@ -177,12 +178,14 @@ Implemented natively:
 - generics by type-argument erasure over the uniform word layout
 - hygienic compile-time macros with block arguments
 - `use` source modules, expanded by the driver with cycle detection
-- standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert`
+- standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert`, `std/buf`
+- word intrinsics `$peek32/$poke32/$peek64/$poke64` for binary formats
+- a Solidify-written translator (`native/`) whose Mach-O output is byte-identical to the bootstrap for the subset it covers
 - `static` globals, `do while`, indexed `for`, integer/boolean `match`
 - checked `+ - * / %`, explicit `as` casts, `$print` / `$println`, `$*_wrap`
 - Mach-O 64-bit x86-64 output with `LC_MAIN`
 
-Not there yet: a type checker, per-instantiation generics, a self-hosted assembler/linker, and the EVM profile. See [Solidify.md §11.3](Solidify.md#113-self-hosting-roadmap).
+Not there yet: a type checker, per-instantiation generics, full-AST native codegen, and the EVM profile. See [Solidify.md §11.3](Solidify.md#113-self-hosting-roadmap).
 
 ## Examples
 

@@ -64,6 +64,9 @@ $expect = @{
     modules       = 42
     stdlib        = 42
     match_int     = 42
+    buf           = 42
+    word_mem      = 42
+    self_translate = 42
 }
 
 $files = Get-ChildItem (Join-Path $root 'tests') -Filter '*.sld' | Sort-Object Name

@@ -4,12 +4,7 @@ pragma solidity ^0.8.24;
 import "./MachO.sol";
 import "./Asm.sol";
 
-/// Mach-O linker for macOS x86-64. Lays out the load commands, the text
-/// section and a data section holding string literals followed by one
-/// 8-byte slot per program variable, then patches RIP-relative references.
-///
-/// Functions stay small because the non-IR code generator has a 16-slot
-/// stack limit; via_ir would compile this but needs far more memory.
+/// Mach-O linker. Patches RIP-relative refs.
 library Link {
     struct Object {
         bytes code;

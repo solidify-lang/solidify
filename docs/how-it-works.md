@@ -59,6 +59,15 @@ The 45 canonical construct slots used by `stats(bytes)` are duplicated in
 `tests/self_parse.sld`, which parses its own source in Solidify. `tools/parser-diff.ps1`
 builds both front ends and compares the histograms.
 
+## Native translator
+
+`native/codegen.sld` and `native/macho.sld` are the assembler and linker
+written in Solidify. `tests/self_translate.sld` drives them: it parses the
+subset in `examples/hello_world.sld` (`$write` statements and `return`),
+emits x86-64, links a Mach-O, and writes `out/self_hello.out`.
+`tools/translator-diff.ps1` checks that file is byte-identical to the
+bootstrap's `out/hello_world.out`. Full-AST codegen is the remaining step.
+
 ## Macros
 
 `src/Macro.sol` expands `macro name(args) => quote { ... };` after parsing and
@@ -176,6 +185,7 @@ compiler.
 | `tools/test-aot.ps1` | builds every `tests/*.sld`, runs it, expects exit 42 |
 | `tools/test-tour.ps1` | all 100 `examples/tour` programs return 42 |
 | `tools/parser-diff.ps1` | native parser histogram matches the bootstrap |
+| `tools/translator-diff.ps1` | native (`.sld`) translator output byte-identical to the bootstrap |
 | `tools/check-macho.ps1` | Mach-O header, load commands and sections |
 
 `tools/run-macho.py` is a test-only x86-64 emulator (Unicorn). It maps the image

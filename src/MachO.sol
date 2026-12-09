@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/// Mach-O 64-bit format writer for macOS x86-64 executables (.out).
-/// Produces raw bytes that can be saved to disk and executed on macOS.
-/// All integers are little-endian.
+/// Mach-O 64-bit writer, little-endian.
 library MachO {
     // ---- constants -----------------------------------------------------------
 
@@ -114,9 +112,7 @@ library MachO {
             cmd[i] = c[i];
             cmd[4 + i] = cs[i];
         }
-        // segname[16] zero, vmaddr/vmsize/fileoff/filesize zero,
-        // maxprot/initprot/nsects/flags filled below by caller via set32
-        // We return raw buffer; caller patches fields.
+        // Caller patches the fields below.
         bytes memory ns = u32(nsects);
         for (uint i = 0; i < 4; i++) cmd[64 + i] = ns[i]; // nsects at offset 64
         return cmd;

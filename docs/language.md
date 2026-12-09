@@ -452,6 +452,8 @@ The standard library is ordinary Solidify source. Import only what you use.
 | `println(s)` | `print` plus a newline |
 | `print_int(n)` | write a signed decimal integer |
 | `eprint(s)` / `eprintln(s)` | the same, on stderr |
+| `write_file(path, data, n)` | create/truncate `path`, write `n` bytes |
+| `read_file(path, buf, cap)` | read up to `cap` bytes into `buf` |
 
 ```solidify
 use "std/io";
@@ -481,6 +483,13 @@ integer slice.
 
 `mem_zero(ptr, n)`, `mem_copy(dst, src, n)`, `words_copy(dst, src, count)`.
 
+### `std/buf`
+
+A growable byte buffer for building binary output (the native linker uses
+it): `buf_new(cap)`, `buf_put8`, `buf_put32`, `buf_put64`, `buf_put_bytes`,
+`buf_put_cstr`, `buf_put_zeros`, and `buf_patch32` / `buf_patch64` to rewrite
+bytes already written. Words are stored little-endian.
+
 ### `std/assert`
 
 `assert_eq(actual, expected)` and the `require(cond)` macro. A failed
@@ -509,6 +518,8 @@ Intrinsics start with `$` and are the only direct window onto the machine.
 | `$len(array)` | length of an array or slice view |
 | `$peek8(p)` | read one byte |
 | `$poke8(p, b)` | write one byte |
+| `$peek32(p)` / `$poke32(p, v)` | read/write a 32-bit word; loads zero-extend |
+| `$peek64(p)` / `$poke64(p, v)` | read/write a full 64-bit word |
 | `$copy(dst, src, n)` | `rep movsb` |
 | `$print(s)` | write a NUL-terminated string, return byte count |
 | `$println(s)` | `$print` plus newline |

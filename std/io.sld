@@ -47,3 +47,23 @@ export func eprintln(s: []const byte) -> int {
     $write(2, "\n", 1);
     return 0;
 }
+
+export func write_file(path: []const byte, data: *u8, n: int) -> int {
+    let fd = $open(path, 1537, 420);
+    if fd < 0 {
+        return -1;
+    }
+    let w = $write(fd, data, n);
+    $close(fd);
+    return w;
+}
+
+export func read_file(path: []const byte, buf: *u8, cap: int) -> int {
+    let fd = $open(path, 0, 0);
+    if fd < 0 {
+        return -1;
+    }
+    let n = $read(fd, buf, cap);
+    $close(fd);
+    return n;
+}

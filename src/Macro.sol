@@ -3,20 +3,7 @@ pragma solidity ^0.8.24;
 
 import "./Ast.sol";
 
-/// Compile-time macro expansion for Solidify.
-///
-/// A macro is a function from quoted code to code:
-///
-///     macro unless(cond, body) => quote {
-///         if not unquote(cond) {
-///             unquote(body);
-///         }
-///     };
-///
-/// `quote` captures the AST below it. `unquote(name)` is a hole filled with
-/// the argument fragment at each call site. The expander clones the template
-/// per call, renames bindings introduced by the template (so `let tmp` cannot
-/// capture a caller's `tmp`), then links the holes to the caller's fragments.
+/// Hygienic quote/unquote macro expansion.
 library SolidifyMacro {
     struct State {
         bytes32[] names;

@@ -3,10 +3,7 @@ pragma solidity ^0.8.24;
 
 import "./Ast.sol";
 
-/// The backend is deliberately tiny: a stack machine, not LLVM.
-/// It exists so the front end has somewhere to land and so you can inspect
-/// what the parser actually understood. Interface calls, allocators and
-/// control flow beyond if/while are represented in the AST but not lowered yet.
+/// Tiny stack-machine backend.
 enum Op {
     Nop, Pop, PushInt, PushStr, PushBool, PushNone,
     Load, Store, Add, Sub, Mul, Div, Mod, Neg, NotL, Deref,

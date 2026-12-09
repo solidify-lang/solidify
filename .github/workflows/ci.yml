@@ -41,6 +41,10 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/parser-diff.ps1
 
+      - name: Translator diff (native .sld backend)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/translator-diff.ps1
+
       - name: Mach-O layout
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-macho.ps1

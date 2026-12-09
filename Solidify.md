@@ -604,6 +604,8 @@ The assembler lowers these intrinsics directly:
 | `$push(array, value)` | allocate a copy with one more word, return the new array |
 | `$len(array)` | load the length word |
 | `$peek8(p)` / `$poke8(p, b)` | read/write one byte through a raw pointer |
+| `$peek32(p)` / `$poke32(p, v)` | read/write a 32-bit word (zero-extended on load) |
+| `$peek64(p)` / `$poke64(p, v)` | read/write a full 64-bit word |
 | `$copy(dst, src, n)` | `rep movsb` |
 | `$read`, `$write`, `$open`, `$close`, `$exit` | the syscalls above |
 | `$print(s)` / `$println(s)` | write a NUL-terminated string; `$println` adds a newline |
@@ -616,12 +618,13 @@ ordinary Solidify modules over the intrinsics:
 
 | Module | Surface |
 |---|---|
-| `std/io` | `print(s)`, `println(s)`, `print_int(n)`, `eprint(s)`, `eprintln(s)` |
+| `std/io` | `print(s)`, `println(s)`, `print_int(n)`, `eprint(s)`, `eprintln(s)`, `write_file(path, data, n)`, `read_file(path, buf, cap)` |
 | `std/str` | `str_len`, `str_eq`, `starts_with`, `parse_int` |
 | `std/math` | `abs`, `min`, `max`, `clamp`, `gcd`, `pow`, `is_prime` |
 | `std/mem` | `mem_zero(ptr, n)`, `mem_copy(dst, src, n)`, `words_copy(dst, src, count)` |
 | `std/sort` | `sort(xs)`, `sum(xs)` |
 | `std/assert` | `assert_eq(actual, expected)`, the `require(cond)` macro |
+| `std/buf` | growable byte buffer: `buf_new`, `buf_put8/32/64`, `buf_put_bytes`, `buf_put_cstr`, `buf_put_zeros`, `buf_patch32/64` |
 
 The modules are imported explicitly with `use`. Nothing is linked in unless it is used. No
 implicit allocation is introduced.
@@ -644,7 +647,7 @@ implicit allocation is introduced.
 | 1 | standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert` | done: `tests/stdlib.sld` |
 | 2 | lexer written in `.sld`, diff-tested against the Solidity front end | done: `tests/self_lex.sld` |
 | 2 | parser written in `.sld` | prototype: `tests/self_parse.sld` covers types, classes, interfaces, impls, enums, errors, functions, loops, macros, match and expressions; construct histogram diffed by `tools/parser-diff.ps1` |
-| 3 | assembler + linker written in `.sld`, byte-identical `.out` output | planned |
+| 3 | assembler + linker written in `.sld` (`native/macho.sld`, `native/codegen.sld`), byte-identical `.out` for the subset translator | done for `examples/hello_world.sld`: `tests/self_translate.sld`, diffed by `tools/translator-diff.ps1`; full-AST codegen pending |
 | 4 | remove `.sol` from the build; keep `solc` only for the release bootstrap | planned |
 
 The test suite for phase 1 is `tools/test-aot.ps1`: it builds every program in `tests/`, runs

@@ -3,17 +3,7 @@ pragma solidity ^0.8.24;
 
 import "./Ast.sol";
 
-/// x86-64 assembler for the Solidify bootstrap.
-///
-/// Calling convention (deliberately small, not SysV):
-///   caller pushes arguments right-to-left, then `call`
-///   callee: push rbp; mov rbp,rsp; sub rsp,frame
-///   parameter i lives at [rbp + 16 + 8*i]
-///   local j lives at [rbp - 8*(j+1)]
-///   return value in rax; callee does `leave; ret`
-///   caller drops the argument words with `add rsp, 8*n`
-///
-/// The `_start` stub calls `main` and terminates with the macOS exit syscall.
+/// x86-64 assembler. Args pushed right-to-left; return in rax.
 library Asm {
     struct Fixup {
         uint32 codeOff;   // offset of the rel32 field in emitted code
@@ -1101,9 +1091,7 @@ library Asm {
         put1(s, 0x6a); put1(s, 0x00);
     }
 
-    /// `lhs rescue |e| body`: the protected expression runs with propagation
-    /// checks off. If an error is pending, clear it, bind its code and run the
-    /// handler; otherwise keep the protected value.
+    /// rescue: run handler if an error is pending.
     function emitRescue(Arena memory a, Node memory n, EmitState memory s) internal pure {
         s.suppress += 1;
         emitExpr(a, n.a, s);
@@ -1215,11 +1203,46 @@ library Asm {
         put1(s, 0x50);
     }
 
+    /// $peek32/$poke32/$peek64/$poke64. Word access.
+    function emitWordIntrinsic(
+        Arena memory a, bytes32 h, Node memory n, EmitState memory s
+    ) internal pure returns (bool) {
+        uint32 nargs = uint32(a.slots[n.b].kids.length);
+        if (h == keccak256("$peek32") || h == keccak256("$peek64")) {
+            if (nargs > 0) emitExpr(a, a.slots[n.b].kids[0], s);
+            else { put1(s, 0x6a); put1(s, 0x00); }
+            put1(s, 0x58); // pop rax (pointer)
+            if (h == keccak256("$peek64")) {
+                put1(s, 0x48); put1(s, 0x8b); put1(s, 0x00); // mov rax,[rax]
+            } else {
+                put1(s, 0x8b); put1(s, 0x00);                // mov eax,[rax]
+            }
+            put1(s, 0x50);
+            return true;
+        }
+        if (h == keccak256("$poke32") || h == keccak256("$poke64")) {
+            if (nargs < 2) { put1(s, 0x6a); put1(s, 0x00); return true; }
+            emitExpr(a, a.slots[n.b].kids[0], s); // pointer
+            emitExpr(a, a.slots[n.b].kids[1], s); // value
+            put1(s, 0x58);                                     // pop rax (value)
+            put1(s, 0x5b);                                     // pop rbx (pointer)
+            if (h == keccak256("$poke64")) {
+                put1(s, 0x48); put1(s, 0x89); put1(s, 0x03);   // mov [rbx],rax
+            } else {
+                put1(s, 0x89); put1(s, 0x03);                  // mov [rbx],eax
+            }
+            put1(s, 0x6a); put1(s, 0x00);
+            return true;
+        }
+        return false;
+    }
+
     function emitIntrinsic(
         Arena memory a, string memory name, Node memory n, EmitState memory s
     ) internal pure {
         bytes32 h = keccak256(bytes(name));
         uint32 nargs = uint32(a.slots[n.b].kids.length);
+        if (emitWordIntrinsic(a, h, n, s)) return;
 
         if (h == keccak256("$peek8")) {
             if (nargs > 0) emitExpr(a, a.slots[n.b].kids[0], s);
@@ -1626,9 +1649,7 @@ library Asm {
         put1(s, 0x50);
     }
 
-    /// Slice views are `[~len, root, start]`; normal arrays are `[len, elems...]`.
-    /// The negative length word tags a view without adding new keywords or
-    /// changing the plain array layout.
+    /// Views: [~len, root, start].
     function emitSliceView(
         Arena memory a, Node memory n, Node memory range, EmitState memory s
     ) internal pure {
@@ -2073,9 +2094,7 @@ library Asm {
         }
     }
 
-    /// `match` lowers to a tag comparison chain. The subject is evaluated
-    /// once into a frame slot; each arm compares record word 0 and binds the
-    /// first payload word when the pattern names it.
+    /// match: compare tag word 0 per arm.
     function emitMatch(Arena memory a, Node memory n, EmitState memory s) internal pure {
         uint32 subjSlot = s.localSlots++;
         int32 subjDisp = -int32(8 * (subjSlot + 1));

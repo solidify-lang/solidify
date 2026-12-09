@@ -9,9 +9,7 @@ import "./Macro.sol";
 import "./Asm.sol";
 import "./Link.sol";
 
-/// Ahead-of-time pipeline: Solidity source -> Mach-O x86-64 .out bytes.
-/// Everything runs inside the EVM; the caller writes the returned byte
-/// array to disk and marks it executable.
+/// AOT: Solidify source to Mach-O bytes.
 contract SolidifyAOT {
     string public constant VERSION = "0.2-aot-macho";
 

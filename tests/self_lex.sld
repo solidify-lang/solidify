@@ -1,5 +1,4 @@
-# A lexer written in Solidify. It is the first piece of the self-hosted
-# compiler: same input as the bootstrap front end, tokens counted natively.
+# Lexer in Solidify.
 
 type Token = {
     kind: int,

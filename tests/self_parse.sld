@@ -1,9 +1,4 @@
-# A parser written in Solidify: the next self-hosting step after self_lex.sld.
-# It lexes a fixture, builds a small AST arena, and checks declaration order
-# plus construct counts against the bootstrap front end.
-# The grammar here is the lowered subset the bootstrap compiler can execute:
-# types, classes, interfaces, impls, functions, loops, macros, errors, match,
-# and expressions.
+# Parser in Solidify.
 
 type Tok = {
     kind: int,      # 0 EOF, 1 ident, 2 number, 3 string, 4 symbol

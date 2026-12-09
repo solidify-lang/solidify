@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/// Nodes live in a flat arena and refer to each other by index.
-/// A recursive `Node[] kids` struct in memory is awkward in Solidity, and
-/// indices also make cycles harmless and patching cheap.
+/// Flat node arena; nodes refer by index.
 enum NodeKind {
     None, Program,
     Use, Errors, TypeDecl, InterfaceDecl, ImplDecl, FuncDecl, StaticDecl,

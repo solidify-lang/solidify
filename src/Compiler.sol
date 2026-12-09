@@ -7,11 +7,7 @@ import "./Ast.sol";
 import "./Parser.sol";
 import "./Codegen.sol";
 
-/// Front door for the bootstrap compiler.
-///
-/// `compile` is the chatty version: it counts runs and emits an event.
-/// `compileAot` is the fast path: `view`, no event, no state write, so a build
-/// driver can call it with plain eth_call and pay nothing for gas.
+/// Bootstrap compiler entry points.
 contract SolidifyCompiler {
     string public constant VERSION = "0.2-aot";
 

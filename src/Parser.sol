@@ -4,11 +4,7 @@ pragma solidity ^0.8.24;
 import "./Token.sol";
 import "./Ast.sol";
 
-/// Recursive-descent parser for the surface syntax in Solidify.md.
-///
-/// Errors are accumulated instead of reverted: a compiler that dies on the
-/// first bad token teaches nobody anything. The caller gets the partial tree
-/// plus every diagnostic that was found in one pass.
+/// Recursive-descent parser. Errors accumulate.
 library SolidifyParser {
     struct State {
         Token[] toks;
@@ -310,9 +306,7 @@ library SolidifyParser {
         return id;
     }
 
-    /// A macro is a compile-time function from quoted code to code. The body
-    /// is always a `quote` form; `unquote(name)` marks holes filled by the
-    /// argument fragments at each call site.
+    /// Macro bodies are quote forms.
     function macroDecl(State memory p) internal pure returns (uint32) {
         Token memory name = expect(p, Tok.Ident, "a macro name");
         uint32 id = node(p, NodeKind.MacroDecl, name.text, name);

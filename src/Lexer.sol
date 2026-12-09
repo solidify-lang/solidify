@@ -3,9 +3,7 @@ pragma solidity ^0.8.24;
 
 import "./Token.sol";
 
-/// Hand-written scanner. No regex, no tables beyond the keyword chain, no
-/// lookahead buffer wider than one byte. Every token keeps its source position
-/// so diagnostics can point at the offending character.
+/// Hand-written scanner.
 library SolidifyLexer {
     struct Cursor {
         bytes src;
