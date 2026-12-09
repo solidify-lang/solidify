@@ -232,8 +232,7 @@ export func main() -> int {
     cg_call_main(cg);
 
     let inp = MachoInput {
-        code: cg.code.data,
-        code_len: cg.code.len,
+        code: cg.code,
         strs: cg.strs,
         str_lens: cg.str_lens,
         nvars: 3,
@@ -244,7 +243,7 @@ export func main() -> int {
     };
     let out = macho_link(inp);
 
-    if out.len != 704 {
+    if out.len != 720 {
         return 4;
     }
     if $peek8(out.data) != 207 {
@@ -268,10 +267,10 @@ export func main() -> int {
     if $peek32(out.data + 272) != 448 {
         return 11;
     }
-    if $peek32(out.data + 144) != 194 {
+    if $peek32(out.data + 144) != 220 {
         return 12;
     }
-    if cg.code.len != 194 {
+    if cg.code.len != 220 {
         return 13;
     }
     if write_file("out/self_hello.out", out.data, out.len) != out.len {

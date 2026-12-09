@@ -51,26 +51,36 @@ export func buf_put_cstr(b: Buf, s: []const byte) -> int {
 }
 
 export func buf_put32(b: Buf, v: int) -> int {
-    buf_put8(b, v & 255);
-    buf_put8(b, (v >> 8) & 255);
-    buf_put8(b, (v >> 16) & 255);
-    buf_put8(b, (v >> 24) & 255);
+    buf_reserve(b, 4);
+    $poke32(b.data + b.len, v);
+    b.len += 4;
     return 4;
 }
 
 export func buf_put64(b: Buf, v: int) -> int {
-    buf_put32(b, v);
-    buf_put32(b, v >> 32);
+    buf_reserve(b, 8);
+    $poke64(b.data + b.len, v);
+    b.len += 8;
     return 8;
 }
 
+static zero_block: *u8 = 0;
+
 export func buf_put_zeros(b: Buf, n: int) -> int {
-    buf_reserve(b, n);
-    let mut i = 0;
-    while i < n : (i += 1) {
-        $poke8(b.data + b.len + i, 0);
+    if zero_block == 0 {
+        zero_block = $alloc(8192);
     }
-    b.len += n;
+    buf_reserve(b, n);
+    let mut left = n;
+    while left > 0 {
+        let mut chunk = left;
+        if chunk > 8192 {
+            chunk = 8192;
+        }
+        $copy(b.data + b.len, zero_block, chunk);
+        b.len += chunk;
+        left -= chunk;
+    }
     return n;
 }
 
@@ -86,4 +96,41 @@ export func buf_patch64(b: Buf, off: int, v: int) -> int {
     buf_patch32(b, off, v);
     buf_patch32(b, off + 4, v >> 32);
     return 8;
+}
+
+# Growable word vector. Push is amortized O(1).
+export type WVec = {
+    data: *u8,
+    len: int,
+    cap: int,
+};
+
+export func wvec_new(cap: int) -> WVec {
+    let mut c = cap;
+    if c < 16 {
+        c = 16;
+    }
+    return WVec { data: $alloc(c * 8), len: 0, cap: c };
+}
+
+export func wvec_push(v: WVec, x: int) -> int {
+    if v.len >= v.cap {
+        let nc = v.cap * 2;
+        let nd = $alloc(nc * 8);
+        $copy(nd, v.data, v.len * 8);
+        v.data = nd;
+        v.cap = nc;
+    }
+    $poke64(v.data + v.len * 8, x);
+    v.len += 1;
+    return v.len;
+}
+
+export func wvec_get(v: WVec, i: int) -> int {
+    return $peek64(v.data + i * 8);
+}
+
+export func wvec_set(v: WVec, i: int, x: int) -> int {
+    $poke64(v.data + i * 8, x);
+    return x;
 }

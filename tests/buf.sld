@@ -45,5 +45,25 @@ export func main() -> int {
         return 10;
     }
 
+    # Word vector, grows past initial cap.
+    let w = wvec_new(4);
+    let mut i = 0;
+    while i < 1000 : (i += 1) {
+        wvec_push(w, i * 3 - 7);
+    }
+    if w.len != 1000 {
+        return 11;
+    }
+    if wvec_get(w, 0) != -7 {
+        return 12;
+    }
+    if wvec_get(w, 999) != 2990 {
+        return 13;
+    }
+    wvec_set(w, 5, 12345);
+    if wvec_get(w, 5) != 12345 {
+        return 14;
+    }
+
     return 42;
 }

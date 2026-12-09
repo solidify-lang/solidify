@@ -11,7 +11,7 @@ import argparse
 import struct
 import sys
 
-from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE, UC_HOOK_INSN, UcError
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE, UC_HOOK_INSN, UC_HOOK_MEM_INVALID, UcError
 from unicorn.x86_const import (
     UC_X86_REG_RSP, UC_X86_REG_RIP, UC_X86_REG_EDI, UC_X86_REG_EAX,
     UC_X86_REG_RSI, UC_X86_REG_RDX, UC_X86_REG_RAX, UC_X86_REG_RBX,
@@ -56,7 +56,7 @@ def load(path):
     return b, entry, text_off, text_size
 
 
-def run(path, expect=None, trace=False):
+def run(path, expect=None, trace=False, max_instr=5_000_000):
     image, entry, text_off, text_size = load(path)
 
     uc = Uc(UC_ARCH_X86, UC_MODE_64)
@@ -150,8 +150,14 @@ def run(path, expect=None, trace=False):
 
     uc.hook_add(UC_HOOK_CODE, on_code, None, start, stop + 1)
     uc.hook_add(UC_HOOK_INSN, on_syscall, None, 1, 0, UC_X86_INS_SYSCALL)
+
+    def on_badmem(uc, access, address, size, value, _):
+        print(f"invalid memory access={access} addr=0x{address:x} size={size}")
+        return False
+
+    uc.hook_add(UC_HOOK_MEM_INVALID, on_badmem)
     try:
-        uc.emu_start(start, IMAGE_BASE + len(image), count=5_000_000)
+        uc.emu_start(start, IMAGE_BASE + len(image), count=max_instr)
     except UcError as e:
         pc = uc.reg_read(UC_X86_REG_RIP)
         regs = " ".join(
@@ -179,5 +185,6 @@ if __name__ == "__main__":
     ap.add_argument("file")
     ap.add_argument("--expect", type=int, default=None)
     ap.add_argument("--trace", action="store_true")
+    ap.add_argument("--max-instr", type=int, default=5_000_000)
     a = ap.parse_args()
-    sys.exit(run(a.file, a.expect, a.trace))
+    sys.exit(run(a.file, a.expect, a.trace, a.max_instr))

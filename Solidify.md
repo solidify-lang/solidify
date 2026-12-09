@@ -557,7 +557,7 @@ byte for byte.
 - **Word** 64-bit. Scalars occupy one word. A struct or class value is a pointer to a block of
   8-byte fields. An array or slice value is a pointer to `{len: usize, elems...}`, one 8-byte
   word per element. The bootstrap profile never copies an aggregate implicitly.
-- **Heap** `$alloc(n)` bumps a pointer inside 1 MiB `mmap` chunks and returns a 16-byte aligned
+- **Heap** `$alloc(n)` bumps a pointer inside `mmap` chunks of at least 1 MiB (larger when `n` needs it) and returns a 16-byte aligned
   pointer; there is no `free`.
 - **Entry** `_start` is a 16-byte stub: `xor ebp,ebp; call main; mov edi,eax; mov eax,0x2000001;
   syscall`. `main` returns `int`, which becomes the process status.
@@ -647,7 +647,7 @@ implicit allocation is introduced.
 | 1 | standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert` | done: `tests/stdlib.sld` |
 | 2 | lexer written in `.sld`, diff-tested against the Solidity front end | done: `tests/self_lex.sld` |
 | 2 | parser written in `.sld` | prototype: `tests/self_parse.sld` covers types, classes, interfaces, impls, enums, errors, functions, loops, macros, match and expressions; construct histogram diffed by `tools/parser-diff.ps1` |
-| 3 | assembler + linker written in `.sld` (`native/macho.sld`, `native/codegen.sld`), byte-identical `.out` for the subset translator | done for `examples/hello_world.sld`: `tests/self_translate.sld`, diffed by `tools/translator-diff.ps1`; full-AST codegen pending |
+| 3 | assembler + linker written in `.sld` (`native/macho.sld`, `native/codegen.sld`), byte-identical `.out` for the subset translator | done for `examples/hello_world.sld`: `tests/self_translate.sld`, diffed by `tools/translator-diff.ps1`. Scalable by construction: hashed labels, amortized word vectors, single-pass linker with streaming file output (`macho_write_file`); `tests/self_stress.sld` (120k statements, 2000 functions) runs via `tools/stress-translate.ps1`. Full-AST codegen pending |
 | 4 | remove `.sol` from the build; keep `solc` only for the release bootstrap | planned |
 
 The test suite for phase 1 is `tools/test-aot.ps1`: it builds every program in `tests/`, runs

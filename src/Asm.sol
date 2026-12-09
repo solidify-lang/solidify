@@ -823,8 +823,20 @@ library Asm {
         s.off += 4;
 
         put1(s, 0x50);                                  // push rax (size)
-        put1(s, 0xbf); emit32(s.code, s.off, 0); s.off += 4;        // mov edi,0
+        put1(s, 0x48); put1(s, 0x89); put1(s, 0xc6);    // mov rsi,rax (map len)
+        put1(s, 0x48); put1(s, 0x81); put1(s, 0xfe);    // cmp rsi,1MiB
+        emit32(s.code, s.off, 0x100000); s.off += 4;
+        put1(s, 0x0f); put1(s, 0x83);                   // jae mmap_ok
+        uint32 okOff = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
         put1(s, 0xbe); emit32(s.code, s.off, 0x100000); s.off += 4; // mov esi,1MiB
+        emit32(s.code, okOff, uint32(int32(s.off) - int32(okOff) - 4));
+        put1(s, 0x48); put1(s, 0x81); put1(s, 0xc6);    // add rsi,4095
+        emit32(s.code, s.off, 4095); s.off += 4;
+        put1(s, 0x48); put1(s, 0x81); put1(s, 0xe6);    // and rsi,-4096
+        emit32(s.code, s.off, 0xfffff000); s.off += 4;
+        put1(s, 0xbf); emit32(s.code, s.off, 0); s.off += 4;        // mov edi,0
         put1(s, 0xba); emit32(s.code, s.off, 3); s.off += 4;        // mov edx,3
         put1(s, 0x41); put1(s, 0xba);
         emit32(s.code, s.off, 0x1002); s.off += 4;      // mov r10d,MAP_PRIVATE|ANON
@@ -833,14 +845,13 @@ library Asm {
         put1(s, 0x45); put1(s, 0x31); put1(s, 0xc9);    // xor r9d,r9d
         put1(s, 0xb8); emit32(s.code, s.off, 0x020000C5); s.off += 4; // SYS_mmap
         put1(s, 0x0f); put1(s, 0x05);                   // syscall
-        put1(s, 0x5e);                                  // pop rsi (size)
+        put1(s, 0x5a);                                  // pop rdx (size)
         put1(s, 0x48); put1(s, 0x89); put1(s, 0xc3);    // mov rbx,rax
-        put1(s, 0x48); put1(s, 0x8d); put1(s, 0x88);
-        emit32(s.code, s.off, 0x100000); s.off += 4;    // lea rcx,[rax+1MiB]
+        put1(s, 0x48); put1(s, 0x89); put1(s, 0xc1);    // mov rcx,rax
+        put1(s, 0x48); put1(s, 0x01); put1(s, 0xf1);    // add rcx,rsi (end)
         ripStore(s, 0x1d, curVar);                      // heap_cur = rbx
         ripStore(s, 0x0d, endVar);                      // heap_end = rcx
-        put1(s, 0x48); put1(s, 0x89); put1(s, 0xda);    // mov rdx,rbx
-        put1(s, 0x48); put1(s, 0x01); put1(s, 0xf2);    // add rdx,rsi
+        put1(s, 0x48); put1(s, 0x01); put1(s, 0xda);    // add rdx,rbx
 
         uint32 haveOff = s.off;
         emit32(s.code, slowOff, uint32(int32(haveOff) - int32(slowOff) - 4));

@@ -71,6 +71,9 @@ $expect = @{
 
 $files = Get-ChildItem (Join-Path $root 'tests') -Filter '*.sld' | Sort-Object Name
 
+# Built but not run here: needs a raised instruction cap. See stress-translate.ps1.
+$skipRun = @{ self_stress = $true }
+
 if (-not $SkipBuild) {
     $list = ($files | ForEach-Object { "tests/$($_.Name)" }) -join ','
     $buildArgs = @(
@@ -86,6 +89,9 @@ if (-not $SkipBuild) {
 $fail = 0
 foreach ($f in $files) {
     $name = [IO.Path]::GetFileNameWithoutExtension($f.Name)
+    if ($skipRun.ContainsKey($name)) {
+        continue
+    }
     $pyArgs = @((Join-Path $root 'tools/run-macho.py'), (Join-Path $root "out/$name.out"))
     if ($expect.ContainsKey($name)) {
         $pyArgs += @('--expect', [string]$expect[$name])

@@ -45,6 +45,10 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/translator-diff.ps1
 
+      - name: Stress translator (120k lines)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/stress-translate.ps1
+
       - name: Mach-O layout
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-macho.ps1

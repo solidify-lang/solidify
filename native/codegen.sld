@@ -1,25 +1,36 @@
-# x86-64 assembler in Solidify.
+# x86-64 assembler in Solidify. Linear-time storage and labels.
 use "../std/buf";
 
 export type Codegen = {
     code: Buf,
-    strs: []int,
-    str_lens: []int,
-    fix_offs: []int,
-    fix_targets: []int,
-    fix_var: []int,
-    labels: []int,
-    label_offs: []int,
-    br_offs: []int,
-    br_labels: []int,
+    strs: WVec,
+    str_lens: WVec,
+    fix_offs: WVec,
+    fix_targets: WVec,
+    fix_var: WVec,
+    labels: WVec,
+    label_offs: WVec,
+    label_slots: WVec,
+    label_count: int,
+    br_offs: WVec,
+    br_labels: WVec,
     frame_site: int,
 };
 
 export func cg_new() -> Codegen {
     return Codegen {
-        code: buf_new(1024), strs: [], str_lens: [],
-        fix_offs: [], fix_targets: [], fix_var: [],
-        labels: [], label_offs: [], br_offs: [], br_labels: [],
+        code: buf_new(65536),
+        strs: wvec_new(1024),
+        str_lens: wvec_new(1024),
+        fix_offs: wvec_new(1024),
+        fix_targets: wvec_new(1024),
+        fix_var: wvec_new(1024),
+        labels: wvec_new(1024),
+        label_offs: wvec_new(1024),
+        label_slots: wvec_new(1024),
+        label_count: 0,
+        br_offs: wvec_new(256),
+        br_labels: wvec_new(256),
         frame_site: 0,
     };
 }
@@ -33,16 +44,16 @@ func e32(c: Codegen, v: int) -> int {
 }
 
 func add_fix(c: Codegen, target: int, is_var: int) -> int {
-    c.fix_offs = $push(c.fix_offs, c.code.len);
-    c.fix_targets = $push(c.fix_targets, target);
-    c.fix_var = $push(c.fix_var, is_var);
+    wvec_push(c.fix_offs, c.code.len);
+    wvec_push(c.fix_targets, target);
+    wvec_push(c.fix_var, is_var);
     return 0;
 }
 
 export func cg_add_string(c: Codegen, ptr: int, len: int) -> int {
     let idx = c.strs.len;
-    c.strs = $push(c.strs, ptr);
-    c.str_lens = $push(c.str_lens, len);
+    wvec_push(c.strs, ptr);
+    wvec_push(c.str_lens, len);
     return idx;
 }
 
@@ -166,7 +177,7 @@ func store_rip_var(c: Codegen, reg: int, var: int) -> int {
     return 0;
 }
 
-# Labels: names kept as C strings, compared by content.
+# Labels: open-addressing hash table, doubles at 70% load.
 func name_eq(a: int, b: int) -> int {
     let mut i = 0;
     while $peek8(a + i) != 0 : (i += 1) {
@@ -177,27 +188,66 @@ func name_eq(a: int, b: int) -> int {
     return $peek8(b + i) == 0;
 }
 
-func label_get(c: Codegen, name: int) -> int {
+func label_hash(name: int) -> int {
+    let mut h = 5381;
     let mut i = 0;
-    while i < c.labels.len : (i += 1) {
-        if name_eq(c.labels[i], name) != 0 {
-            return i;
-        }
+    while $peek8(name + i) != 0 {
+        h = (h * 33) ^ $peek8(name + i);
+        h = h & 2147483647;
+        i += 1;
     }
-    c.labels = $push(c.labels, name);
-    c.label_offs = $push(c.label_offs, -1);
-    return c.labels.len - 1;
+    return h;
+}
+
+func label_grow(c: Codegen) -> int {
+    let nc = c.label_slots.cap * 2;
+    let ns = wvec_new(nc);
+    let mut i = 0;
+    while i < nc : (i += 1) {
+        wvec_set(ns, i, 0);
+    }
+    i = 0;
+    while i < c.label_count : (i += 1) {
+        let mut pos = label_hash(wvec_get(c.labels, i)) % nc;
+        while wvec_get(ns, pos) != 0 : (pos = (pos + 1) % nc) {
+        }
+        wvec_set(ns, pos, i + 1);
+    }
+    c.label_slots = ns;
+    return 0;
+}
+
+func label_get(c: Codegen, name: int) -> int {
+    let cap = c.label_slots.cap;
+    let mut pos = label_hash(name) % cap;
+    while wvec_get(c.label_slots, pos) != 0 {
+        let li = wvec_get(c.label_slots, pos) - 1;
+        if name_eq(wvec_get(c.labels, li), name) != 0 {
+            return li;
+        }
+        pos = (pos + 1) % cap;
+    }
+    if (c.label_count + 1) * 10 > cap * 7 {
+        label_grow(c);
+        return label_get(c, name);
+    }
+    let idx = c.labels.len;
+    wvec_push(c.labels, name);
+    wvec_push(c.label_offs, -1);
+    wvec_set(c.label_slots, pos, idx + 1);
+    c.label_count += 1;
+    return idx;
 }
 
 func def_label(c: Codegen, name: int) -> int {
     let idx = label_get(c, name);
-    c.label_offs[idx] = c.code.len;
+    wvec_set(c.label_offs, idx, c.code.len);
     return idx;
 }
 
 func add_branch(c: Codegen, label: int) -> int {
-    c.br_offs = $push(c.br_offs, c.code.len);
-    c.br_labels = $push(c.br_labels, label);
+    wvec_push(c.br_offs, c.code.len);
+    wvec_push(c.br_labels, label);
     e32(c, 0);
     return 0;
 }
@@ -215,11 +265,32 @@ func jbe_label(c: Codegen, name: int) -> int {
     return 0;
 }
 
+func jae_label(c: Codegen, name: int) -> int {
+    e8(c, 15);
+    e8(c, 131);
+    add_branch(c, label_get(c, name));
+    return 0;
+}
+
+# alu reg, imm32. op: 0 add, 4 and, 7 cmp.
+func alu_imm32(c: Codegen, reg: int, op: int, v: int) -> int {
+    rex(c, 1, 0, reg >= 8);
+    e8(c, 129);
+    e8(c, 192 + op * 8 + (reg & 7));
+    e32(c, v);
+    return 0;
+}
+
+export func cg_call(c: Codegen, name: []const byte) -> int {
+    return call_label(c, name);
+}
+
 export func cg_finish(c: Codegen) -> int {
     let mut i = 0;
     while i < c.br_offs.len : (i += 1) {
-        let off = c.br_offs[i];
-        buf_patch32(c.code, off, c.label_offs[c.br_labels[i]] - (off + 4));
+        let off = wvec_get(c.br_offs, i);
+        let target = wvec_get(c.label_offs, wvec_get(c.br_labels, i));
+        buf_patch32(c.code, off, target - (off + 4));
     }
     return 0;
 }
@@ -246,21 +317,27 @@ export func cg_allocator(c: Codegen) -> int {
     cmp_rr(c, 2, 1);
     jbe_label(c, "alloc.have");
     push_reg(c, 0);
-    mov_imm32(c, 7, 0);
+    mov_rr(c, 6, 0);
+    alu_imm32(c, 6, 7, 1048576);
+    jae_label(c, "alloc.mmapok");
     mov_imm32(c, 6, 1048576);
+    def_label(c, "alloc.mmapok");
+    alu_imm32(c, 6, 0, 4095);
+    alu_imm32(c, 6, 4, -4096);
+    mov_imm32(c, 7, 0);
     mov_imm32(c, 2, 3);
     mov_imm32(c, 10, 4098);
     mov_se_imm32(c, 8, -1);
     xor_r32(c, 9, 9);
     mov_imm32(c, 0, 33554629);
     syscall(c);
-    pop_reg(c, 6);
+    pop_reg(c, 2);
     mov_rr(c, 3, 0);
-    lea_disp32(c, 1, 0, 1048576);
+    mov_rr(c, 1, 0);
+    add_rr(c, 1, 6);
     store_rip_var(c, 3, 1);
     store_rip_var(c, 1, 2);
-    mov_rr(c, 2, 3);
-    add_rr(c, 2, 6);
+    add_rr(c, 2, 3);
     def_label(c, "alloc.have");
     store_rip_var(c, 2, 1);
     mov_rr(c, 0, 3);
@@ -269,14 +346,30 @@ export func cg_allocator(c: Codegen) -> int {
     return 0;
 }
 
-export func cg_main_open(c: Codegen) -> int {
-    def_label(c, "main");
+export func cg_func_open(c: Codegen, name: []const byte, frame: int) -> int {
+    def_label(c, name);
     push_reg(c, 5);
     mov_rr(c, 5, 4);
     e8(c, 72); e8(c, 129); e8(c, 236);
     c.frame_site = c.code.len;
-    e32(c, 0);
+    e32(c, frame);
     return 0;
+}
+
+export func cg_func_close(c: Codegen, frame: int) -> int {
+    xor_r32(c, 0, 0);
+    e8(c, 201);
+    e8(c, 195);
+    buf_patch32(c.code, c.frame_site, frame);
+    return 0;
+}
+
+export func cg_main_open(c: Codegen) -> int {
+    return cg_func_open(c, "main", 8);
+}
+
+export func cg_main_close(c: Codegen) -> int {
+    return cg_func_close(c, 8);
 }
 
 export func cg_call_main(c: Codegen) -> int {
@@ -284,19 +377,32 @@ export func cg_call_main(c: Codegen) -> int {
 }
 
 export func cg_write(c: Codegen, fd: int, str_idx: int, n: int) -> int {
-    push_imm32(c, n);
-    lea_rip(c, 0);
-    add_fix(c, str_idx, 0);
-    e32(c, 0);
-    push_reg(c, 0);
-    push_imm32(c, fd);
-    pop_reg(c, 7);
-    pop_reg(c, 6);
-    pop_reg(c, 2);
-    mov_imm32(c, 0, 33554436);
-    syscall(c);
-    push_reg(c, 0);
-    pop_reg(c, 0);
+    # One reserve, direct pokes. Hot path.
+    let base = c.code.len;
+    buf_reserve(c.code, 30);
+    let d = c.code.data + base;
+    $poke8(d, 104);
+    $poke32(d + 1, n);
+    $poke8(d + 5, 72);
+    $poke8(d + 6, 141);
+    $poke8(d + 7, 5);
+    wvec_push(c.fix_offs, base + 8);
+    wvec_push(c.fix_targets, str_idx);
+    wvec_push(c.fix_var, 0);
+    $poke32(d + 8, 0);
+    $poke8(d + 12, 80);
+    $poke8(d + 13, 104);
+    $poke32(d + 14, fd);
+    $poke8(d + 18, 95);
+    $poke8(d + 19, 94);
+    $poke8(d + 20, 90);
+    $poke8(d + 21, 184);
+    $poke32(d + 22, 33554436);
+    $poke8(d + 26, 15);
+    $poke8(d + 27, 5);
+    $poke8(d + 28, 80);
+    $poke8(d + 29, 88);
+    c.code.len = base + 30;
     return 0;
 }
 
@@ -307,13 +413,5 @@ export func cg_return(c: Codegen, v: int) -> int {
     pop_reg(c, 0);
     e8(c, 201);
     e8(c, 195);
-    return 0;
-}
-
-export func cg_main_close(c: Codegen) -> int {
-    xor_r32(c, 0, 0);
-    e8(c, 201);
-    e8(c, 195);
-    buf_patch32(c.code, c.frame_site, 8);
     return 0;
 }

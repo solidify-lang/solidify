@@ -68,6 +68,16 @@ emits x86-64, links a Mach-O, and writes `out/self_hello.out`.
 `tools/translator-diff.ps1` checks that file is byte-identical to the
 bootstrap's `out/hello_world.out`. Full-AST codegen is the remaining step.
 
+The backend is built for large inputs: labels live in a hash table that
+doubles as it grows, strings/fixups/branches live in amortized word vectors
+(`std/buf`), and the linker is a single pass that can stream its output to a
+file (`macho_write_file`) instead of holding a second copy of the image.
+`tests/self_stress.sld` emits 120,000 statements and 2,000 functions through
+this path; `tools/stress-translate.ps1` runs it with a raised emulator cap
+(the default 5,000,000-instruction cap still applies to the regular suite).
+Memory grows linearly with code size; every structure is amortized O(1) per
+item, which is what makes multi-million-line inputs tractable.
+
 ## Macros
 
 `src/Macro.sol` expands `macro name(args) => quote { ... };` after parsing and
@@ -81,7 +91,7 @@ macros, and appear inside methods.
 `src/Asm.sol` walks the program and emits:
 
 - a `_start` stub: `call main`, then the macOS `exit` syscall with `main`'s value;
-- a bump allocator: `mmap` 1 MiB chunks, 16-byte alignment;
+- a bump allocator: `mmap` chunks of at least 1 MiB (larger when a single allocation needs more), 16-byte alignment;
 - every free function as `name`;
 - every `impl`/class method as `Owner.method` (static dispatch, no vtables).
 
@@ -186,6 +196,7 @@ compiler.
 | `tools/test-tour.ps1` | all 100 `examples/tour` programs return 42 |
 | `tools/parser-diff.ps1` | native parser histogram matches the bootstrap |
 | `tools/translator-diff.ps1` | native (`.sld`) translator output byte-identical to the bootstrap |
+| `tools/stress-translate.ps1` | native assembler + linker on a 120k-line program (raised cap) |
 | `tools/check-macho.ps1` | Mach-O header, load commands and sections |
 
 `tools/run-macho.py` is a test-only x86-64 emulator (Unicorn). It maps the image

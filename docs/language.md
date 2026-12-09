@@ -542,7 +542,7 @@ String literals are raw NUL-terminated bytes. `$write` needs an explicit count;
 There is no garbage collector and no hidden allocation. `$alloc` is a bump
 allocator over anonymous `mmap`:
 
-- 1 MiB chunks, 16-byte aligned;
+- `mmap` chunks of at least 1 MiB (larger on request), 16-byte aligned;
 - memory is never freed;
 - arrays store their length in the first word;
 - slice views share the root array;
