@@ -146,6 +146,15 @@ library SolidifyParser {
         if (eat(p, Tok.KwMacro)) return macroDecl(p);
         if (eat(p, Tok.KwInterface)) return interfaceDecl(p);
         if (eat(p, Tok.KwImpl)) return implDecl(p);
+        if (eat(p, Tok.KwStatic)) {
+            Token memory name = expect(p, Tok.Ident, "a global name");
+            uint32 id = node(p, NodeKind.StaticDecl, name.text, name);
+            if (eat(p, Tok.Colon)) p.arena.slots[id].a = typeExpr(p);
+            expect(p, Tok.Eq, "'=' in global");
+            p.arena.slots[id].b = expr(p);
+            expect(p, Tok.Semi, "';'");
+            return id;
+        }
         if (at(p, Tok.KwFunc)) return funcDecl(p);
 
         return AstLib.NIL;
@@ -442,9 +451,22 @@ library SolidifyParser {
         if (eat(p, Tok.KwFor)) {
             Token memory name = expect(p, Tok.Ident, "a loop variable");
             uint32 id = node(p, NodeKind.ForStmt, name.text, name);
+            if (eat(p, Tok.Comma)) {
+                Token memory value = expect(p, Tok.Ident, "a value variable");
+                p.arena.slots[id].c = node(p, NodeKind.Name, value.text, value);
+            }
             expect(p, Tok.KwIn, "'in'");
             p.arena.slots[id].a = condition(p);
             p.arena.slots[id].b = codeBlock(p);
+            return id;
+        }
+
+        if (eat(p, Tok.KwDo)) {
+            uint32 id = node(p, NodeKind.DoStmt, "", t);
+            p.arena.slots[id].a = codeBlock(p);
+            expect(p, Tok.KwWhile, "'while' after 'do' block");
+            p.arena.slots[id].b = condition(p);
+            expect(p, Tok.Semi, "';'");
             return id;
         }
 
@@ -462,6 +484,18 @@ library SolidifyParser {
                 Token memory pat = cur(p);
                 eat(p, pat.kind);
                 uint32 arm = node(p, NodeKind.MatchArm, pat.text, pat);
+                if (pat.kind == Tok.IntLit || pat.kind == Tok.CharLit ||
+                    pat.kind == Tok.KwTrue || pat.kind == Tok.KwFalse)
+                {
+                    p.arena.slots[arm].text = string.concat("#", pat.text);
+                    if (pat.kind == Tok.IntLit || pat.kind == Tok.CharLit) {
+                        p.arena.slots[arm].number = literalNumber(pat.text);
+                    } else {
+                        p.arena.slots[arm].number =
+                            keccak256(bytes(pat.text)) == keccak256("true")
+                                ? int256(1) : int256(0);
+                    }
+                }
                 if (eat(p, Tok.LParen)) {
                     Token memory binding = expect(p, Tok.Ident, "a pattern binding");
                     p.arena.slots[arm].a = node(p, NodeKind.Name, binding.text, binding);

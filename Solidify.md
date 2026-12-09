@@ -2,7 +2,7 @@
 
 *A small language for people who want to know what the machine is doing.*
 
-Spec v0.4 — this is the whole language, in one file.
+Spec v0.5 — this is the whole language, in one file.
 
 > v0.1 wore somebody else's clothes. This version has its own syntax: `func` instead of `fn`,
 > `let mut` instead of `var`, `$`-prefixed intrinsics, `!!` for error unions, and `after`
@@ -11,6 +11,11 @@ Spec v0.4 — this is the whole language, in one file.
 >
 > v0.4 adds hygienic compile-time macros (`macro`, `quote`, `unquote`): libraries can add
 > syntax without a compiler change, and expansion still happens before any runtime cost.
+>
+> v0.5 grows the language outward: source modules (`use`), a standard library written in
+> Solidify, checked arithmetic by default, explicit integer casts, top-level `static` globals,
+> `do { ... } while`, indexed iteration, and NUL-terminated `$print` / `$println`. The surface
+> is still small and the runtime is still the same bump allocator over syscalls.
 
 ---
 
@@ -133,8 +138,9 @@ p.x = 3.0;                       # compile error
 None are implicit, with four exceptions: a literal that fits, `none` into `?T`, `T` into `?T`,
 and widening one error set into a larger one.
 
-- `x as U` — checked, value-preserving numeric conversion; traps on overflow or NaN where
-  appropriate.
+- `x as U` — truncating numeric conversion in the bootstrap: narrowing masks or sign-extends,
+  widening preserves the value. It never range-checks; write an explicit test when the range
+  matters.
 - `$bitcast(U, x)` — reinterpret bits; sizes must match.
 - `$intcast(x)`, `$floatcast(x)`, `$ptrcast(p)` — documented special cases, all explicit.
 
@@ -298,11 +304,15 @@ requires `otherwise`.
 ```
 let x: int = 1;          # immutable
 let mut y = 2;           # mutable, type inferred
-static TABLE = build();  # evaluated at compile time
+static TABLE: int = 40;  # module-level global, initialized before main
 
 x = 5;                   # statement, not expression
 x += 2;
 ```
+
+Top-level `static` declarations are evaluated once, in declaration order, inside `_start`
+before `main`. They are ordinary global slots; functions read and write them by name. Their
+initializers must not depend on the heap allocator.
 
 No chained assignment, no comma operator, no truthiness. Conditions must be `bool`.
 
@@ -312,8 +322,11 @@ if n > 0 { ... } else if n < 0 { ... } else { ... }
 while cond { ... }
 while cond : (i += 1) { ... }        # loop continuation expression
 
+do { i += 1; } while i < 42;         # body first, then the test
+
 for item in slice { ... }
 for i in 0..n { ... }
+for i, item in slice { ... }         # index first, value second
 
 loop { ... }
 
@@ -491,13 +504,25 @@ A trap is deterministic: diagnostic in debug, then process abort. Freestanding t
 
 ## 10. Modules and ABI
 
-One file is one module. `use "path";` imports a namespace. `export` marks the visible half.
-No headers, no separate declaration language, no import cycles.
+One file is one module. `use "path";` includes another source file. The bootstrap compiler
+runs as a pure EVM function and cannot read the filesystem, so the build driver expands
+imports before compilation.
 
 ```
 use "std/io";
-export type Point = { x: f64, y: f64 };
+use "std/math";
+
+export type Point = { x: int, y: int };
 ```
+
+Resolution rules in the bootstrap:
+
+- `std/...` resolves against the compiler repository's `std/` directory.
+- Other paths resolve relative to the importing file.
+- `.sld` is appended when the path has no suffix.
+- A file is included once per program; cycles are a build error.
+- `export` is documentation today; visibility is not enforced.
+- Modules share one namespace, so top-level names must be unique across the import graph.
 
 `extern func` and `extern type` declare C ABI entities. `callconv(c)` selects the convention
 explicitly. There is no header translation step; foreign declarations are written in Solidify.
@@ -581,22 +606,25 @@ The assembler lowers these intrinsics directly:
 | `$peek8(p)` / `$poke8(p, b)` | read/write one byte through a raw pointer |
 | `$copy(dst, src, n)` | `rep movsb` |
 | `$read`, `$write`, `$open`, `$close`, `$exit` | the syscalls above |
+| `$print(s)` / `$println(s)` | write a NUL-terminated string; `$println` adds a newline |
+| `$add_wrap(a, b)` / `$sub_wrap(a, b)` / `$mul_wrap(a, b)` | explicit wrapping arithmetic |
 
 ### 11.2 Bootstrap runtime surface
 
-The self-hosted compiler needs file input, output and memory. Those live in ordinary modules so
-the dependency is visible:
+The self-hosted compiler needs file input, output and memory. The standard library ships as
+ordinary Solidify modules over the intrinsics:
 
 | Module | Surface |
 |---|---|
-| `std/os` | `exit`, `read`, `write`, `open`, `close`, `mmap`, `munmap` (thin syscall wrappers) |
-| `std/mem` | `Allocator`, `page_allocator`, `arena_allocator`, `alloc`, `alloc_many`, `free`, `copy`, `zero` |
-| `std/str` | `len`, `eq`, `starts_with`, `concat`, `from_int`, `to_int` |
-| `std/vec` | `Vec[T]` with `init`, `push`, `pop`, `slice`, `len` |
-| `std/io` | `print`, `println`, `eprint`, `read_file`, `write_file` |
+| `std/io` | `print(s)`, `println(s)`, `print_int(n)`, `eprint(s)`, `eprintln(s)` |
+| `std/str` | `str_len`, `str_eq`, `starts_with`, `parse_int` |
+| `std/math` | `abs`, `min`, `max`, `clamp`, `gcd`, `pow`, `is_prime` |
+| `std/mem` | `mem_zero(ptr, n)`, `mem_copy(dst, src, n)`, `words_copy(dst, src, count)` |
+| `std/sort` | `sort(xs)`, `sum(xs)` |
+| `std/assert` | `assert_eq(actual, expected)`, the `require(cond)` macro |
 
-The `std` modules are planned as ordinary Solidify code over the intrinsics above; the
-self-hosted lexer currently uses the intrinsics directly. No implicit allocation is introduced.
+The modules are imported explicitly with `use`. Nothing is linked in unless it is used. No
+implicit allocation is introduced.
 
 ### 11.3 Self-hosting roadmap
 
@@ -610,7 +638,10 @@ self-hosted lexer currently uses the intrinsics directly. No implicit allocation
 | 1 | `impl` dispatch emitted as static `Owner.method` symbols | done: `tests/impl_dispatch.sld` |
 | 1 | slice views `xs[a..b]` sharing storage, nested flattening, view-aware `for`/`$push` | done: `tests/slice_view.sld` |
 | 1 | generic type/function arguments erased to the uniform word layout | done: `tests/generics_erase.sld` |
-| 1 | native runtime modules: `std/os`, `std/mem`, `std/str`, `std/io` | partial: syscalls, bump allocator, array growth |
+| 1 | checked `+ - * / %` with overflow and divide-by-zero traps; explicit `$*_wrap` escapes | done: `tests/casts_wrap.sld` |
+| 1 | integer `as` casts, `do while`, indexed `for`, top-level `static` | done: `tests/casts_wrap.sld`, `tests/do_while.sld`, `tests/for_indexed.sld`, `tests/static_global.sld` |
+| 1 | `use` imports expanded by the driver, include-once, cycle detection | done: `tools/expand_uses.py`, `tests/modules.sld` |
+| 1 | standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert` | done: `tests/stdlib.sld` |
 | 2 | lexer written in `.sld`, diff-tested against the Solidity front end | done: `tests/self_lex.sld` |
 | 2 | parser written in `.sld` | prototype: `tests/self_parse.sld` covers types, classes, interfaces, impls, enums, errors, functions, loops, macros, match and expressions; construct histogram diffed by `tools/parser-diff.ps1` |
 | 3 | assembler + linker written in `.sld`, byte-identical `.out` output | planned |
@@ -631,7 +662,7 @@ Solidity front end on `tests/fixtures/parser_input.sld`.
 use "std/io";
 
 export func main() -> int {
-    io.puts("Hello, Solidify!");
+    println("Hello, Solidify!");
     return 0;
 }
 ```

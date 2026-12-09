@@ -10,7 +10,7 @@ enum NodeKind {
     TypeParams, TypeParam, Param, Field, Tag, Signature,
     TypeName, TypeStruct, TypeEnum, TypeAlias, TypePtr, TypeSlice,
     TypeArray, TypeOpt, TypeErr, TypeAny, TypeGeneric, TypeTuple,
-    Block, LetStmt, AssignStmt, ReturnStmt, IfStmt, WhileStmt, ForStmt,
+    Block, LetStmt, AssignStmt, ReturnStmt, IfStmt, WhileStmt, DoStmt, ForStmt,
     LoopStmt, BreakStmt, ContinueStmt, AfterStmt, RaiseStmt, ExprStmt,
     MatchStmt, MatchArm,
     Name, IntLit, FloatLit, StrLit, CharLit, BoolLit, NoneLit,

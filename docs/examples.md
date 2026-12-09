@@ -10,6 +10,9 @@ hosts.
 | File | What it shows |
 |---|---|
 | [`hello_world.sld`](../examples/hello_world.sld) | the smallest runnable program: `$write` and an exit status |
+| [`hello.sld`](../examples/hello.sld) | the intended `std/io` hello: `println` and a clean exit |
+| [`hello_std.sld`](../examples/hello_std.sld) | importing `std/io` and printing a line |
+| [`library_tour.sld`](../examples/library_tour.sld) | modules, `sort`, `sum`, `gcd`, string helpers and `require` |
 | [`fizzbuzz.sld`](../examples/fizzbuzz.sld) | loops, branches and a helper function |
 | [`shapes.sld`](../examples/shapes.sld) | interfaces, `impl` blocks and static dispatch |
 | [`enums.sld`](../examples/enums.sld) | tagged enums, payloads and `match` |
@@ -17,8 +20,9 @@ hosts.
 | [`macros.sld`](../examples/macros.sld) | hygienic `quote` / `unquote` macros |
 | [`arena.sld`](../examples/arena.sld) | a bump arena built on arrays, structs and classes |
 
-`hello.sld` is the intended `std/io` spelling. The `std` modules are not lowered
-yet, so it builds but does not print; use `hello_world.sld` today.
+`hello.sld` is the intended `std/io` spelling and now builds and prints through
+the real standard library. `library_tour.sld` is the broader tour: it imports
+five modules, sorts an array, checks invariants and prints the result.
 
 ## The 100-program tour
 

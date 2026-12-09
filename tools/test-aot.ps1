@@ -56,6 +56,14 @@ $expect = @{
     error_cleanup = 42
     slice_view    = 42
     generics_erase = 42
+    do_while      = 42
+    static_global = 42
+    for_indexed   = 42
+    print         = 42
+    casts_wrap    = 42
+    modules       = 42
+    stdlib        = 42
+    match_int     = 42
 }
 
 $files = Get-ChildItem (Join-Path $root 'tests') -Filter '*.sld' | Sort-Object Name

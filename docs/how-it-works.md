@@ -152,18 +152,21 @@ offsets, entry point and section flags.
 
 `tools/build-aot.ps1`:
 
-1. `forge build` compiles the Solidity compiler with solc 0.8.24 (`via_ir = false`);
-2. starts `anvil` on port 8546;
-3. `forge create src/AOT.sol:SolidifyAOT` deploys it;
-4. `cast calldata` encodes `build(bytes)` from a file, avoiding the Windows
-   command-line limit;
-5. posts the calldata to `eth_call` over JSON-RPC;
-6. decodes `(bytes macho, uint32 nodes, uint32 codeBytes, uint32 diagnostics,
+1. `tools/expand_uses.py` resolves `use "path";` recursively and writes one
+   expanded source file per program;
+2. `forge build` compiles the Solidity compiler with solc 0.8.24 (`via_ir = false`);
+3. starts `anvil` on port 8546;
+4. `forge create src/AOT.sol:SolidifyAOT` deploys it;
+5. `cast calldata` encodes `build(bytes)` from the expanded file, avoiding the
+   Windows command-line limit;
+6. posts the calldata to `eth_call` over JSON-RPC;
+7. decodes `(bytes macho, uint32 nodes, uint32 codeBytes, uint32 diagnostics,
    string[] errors)` and writes `out/<name>.out`.
 
 `eth_call` is enough because the compiler is a pure/view function: no
-transaction, no gas, no state. Results are cached by source hash. Use `-NoCache`
-after changing the compiler, because the cache does not hash the compiler.
+transaction, no gas, no state. Expanded-source hashes cache each program. Use
+`-NoCache` after changing the compiler, because the cache does not hash the
+compiler.
 
 ## Testing
 

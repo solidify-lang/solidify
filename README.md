@@ -2,11 +2,11 @@
 
 [![ci](https://github.com/solidify-lang/solidify/actions/workflows/ci.yml/badge.svg)](https://github.com/solidify-lang/solidify/actions/workflows/ci.yml)
 
-**A small systems language with an explicit memory model, compiled from scratch to native x86-64 Mach-O.**
+**A systems language with an explicit memory model, compiled from scratch to native x86-64 Mach-O.**
 
 **[Website](https://solidify-lang.github.io) · [Specification](Solidify.md) · [Examples](examples/)**
 
-Solidify is an experiment in building a complete language toolchain without borrowing a backend: its own lexer, parser, macro expander, x86-64 assembler and Mach-O linker. The bootstrap compiler is written in Solidity and runs off-chain; the long-term goal is a self-hosted compiler written in Solidify itself.
+Solidify is an experiment in building a complete language toolchain without borrowing a backend: its own lexer, parser, macro expander, x86-64 assembler and Mach-O linker. The bootstrap compiler is written in Solidity and runs off-chain; the long-term goal is a self-hosted compiler written in Solidify itself. It now includes source modules and a standard library written in Solidify.
 
 ```solidify
 export func main() -> int {
@@ -24,6 +24,7 @@ Solidify is built around a few uncompromising rules:
 - **Word-sized data.** Scalars, fields, array elements and enum payloads are 8-byte words.
 - **Static dispatch.** `impl` blocks compile to `Owner.method` symbols; there are no vtables.
 - **Code as data.** Hygienic `macro ... => quote ...` expands before layout and codegen.
+- **Batteries as source.** `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort` and `std/assert` are ordinary Solidify files compiled by the same backend.
 - **One obvious lowering.** Every construct maps to a small, documented x86-64 sequence.
 
 ## Quick start
@@ -106,6 +107,22 @@ let view = xs[1..3];   # [~len, root, start]
 view[1] = 99;          # writes through to xs[2]
 ```
 
+Modules and the standard library are ordinary Solidify source:
+
+```solidify
+use "std/io";
+use "std/math";
+use "std/sort";
+
+export func main() -> int {
+    let mut xs = [9, 2, 7, 1];
+    sort(xs);
+    print_int(gcd(xs[3], 12));
+    println("");
+    return 42;
+}
+```
+
 ## How it works
 
 ```
@@ -124,7 +141,7 @@ Lexer ──► Parser ──► AST arena ──► Macro expander
                                   out/*.out
 ```
 
-The bootstrap compiler is a Solidity contract (`SolidifyAOT`) called off-chain through `eth_call`. It returns code bytes, a string/data table, fixups and diagnostics; the local build script writes and executes the Mach-O.
+The bootstrap compiler is a Solidity contract (`SolidifyAOT`) called off-chain through `eth_call`. It returns code bytes, a string/data table, fixups and diagnostics; the local build script writes and executes the Mach-O. `use` imports are expanded by `tools/expand_uses.py` before compilation, since the EVM compiler cannot read files.
 
 Read the full architecture in [docs/how-it-works.md](docs/how-it-works.md).
 
@@ -133,7 +150,7 @@ Read the full architecture in [docs/how-it-works.md](docs/how-it-works.md).
 | Document | Contents |
 |---|---|
 | [Solidify.md](Solidify.md) | Complete language specification and design rationale |
-| [docs/language.md](docs/language.md) | Practical syntax tour: types, control flow, errors, slices, generics, macros |
+| [docs/language.md](docs/language.md) | Practical syntax tour: types, control flow, errors, slices, generics, macros, modules, standard library |
 | [docs/how-it-works.md](docs/how-it-works.md) | Compiler pipeline, ABI, assembler, Mach-O layout, testing |
 | [docs/examples.md](docs/examples.md) | Catalog of the showcase and tour programs |
 
@@ -141,9 +158,10 @@ Read the full architecture in [docs/how-it-works.md](docs/how-it-works.md).
 
 ```
 src/        Solidity bootstrap: Lexer, Parser, Ast, Macro, Asm, Link, MachO, AOT
+std/        standard library in Solidify: io, str, math, mem, sort, assert
 tools/      build, test, emulator and parser-diff scripts
 tests/      self-checking programs (exit 42 = success) and fixtures
-examples/   7 showcase programs + examples/tour/ with 100 numbered programs
+examples/   9 showcase programs + examples/tour/ with 100 numbered programs
 Solidify.md language specification
 ```
 
@@ -158,13 +176,19 @@ Implemented natively:
 - `raise` / `rescue`, `after` / `after_err` cleanups, `?:` and `?`
 - generics by type-argument erasure over the uniform word layout
 - hygienic compile-time macros with block arguments
+- `use` source modules, expanded by the driver with cycle detection
+- standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert`
+- `static` globals, `do while`, indexed `for`, integer/boolean `match`
+- checked `+ - * / %`, explicit `as` casts, `$print` / `$println`, `$*_wrap`
 - Mach-O 64-bit x86-64 output with `LC_MAIN`
 
-Not there yet: a type checker, per-instantiation generics, the standard modules, a self-hosted assembler/linker, and the EVM profile. See [Solidify.md §11.3](Solidify.md#113-self-hosting-roadmap).
+Not there yet: a type checker, per-instantiation generics, a self-hosted assembler/linker, and the EVM profile. See [Solidify.md §11.3](Solidify.md#113-self-hosting-roadmap).
 
 ## Examples
 
 - [examples/hello_world.sld](examples/hello_world.sld) — smallest runnable program
+- [examples/hello.sld](examples/hello.sld) — `std/io` hello with `println`
+- [examples/library_tour.sld](examples/library_tour.sld) — modules, sort, math, strings, `require`
 - [examples/enums.sld](examples/enums.sld) — tagged unions and `match`
 - [examples/errors.sld](examples/errors.sld) — error sets, `raise`, `rescue`
 - [examples/shapes.sld](examples/shapes.sld) — interfaces and `impl`

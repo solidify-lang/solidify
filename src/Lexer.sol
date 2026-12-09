@@ -206,6 +206,7 @@ library SolidifyLexer {
         if (h == keccak256("if")) return Tok.KwIf;
         if (h == keccak256("else")) return Tok.KwElse;
         if (h == keccak256("while")) return Tok.KwWhile;
+        if (h == keccak256("do")) return Tok.KwDo;
         if (h == keccak256("loop")) return Tok.KwLoop;
         if (h == keccak256("match")) return Tok.KwMatch;
         if (h == keccak256("otherwise")) return Tok.KwOtherwise;

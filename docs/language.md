@@ -1,101 +1,99 @@
 # The Solidify language
 
-This is the practical syntax guide. The full specification, including design rationale and the bootstrap ABI, is [Solidify.md](../Solidify.md).
+This is the practical guide to Solidify as it is implemented today. The full
+specification, including design rationale and the bootstrap ABI, is
+[Solidify.md](../Solidify.md).
 
-Solidify is deliberately small: no GC, no hidden allocation, no implicit conversions, no inheritance, no exceptions. Every value is a word unless it is an aggregate pointer.
+Solidify is a systems language with a deliberately plain surface: every scalar
+is one 64-bit word, memory is allocated explicitly, and the compiler is built
+from scratch. It is no longer a single-file language: `use` imports source
+modules, and a small standard library ships with the compiler.
+
+The language is still growing. Features that are parsed but not lowered are
+listed in [Limits](#limits) rather than presented as finished.
+
+## Contents
+
+1. [Lexical structure](#lexical-structure)
+2. [Values and layout](#values-and-layout)
+3. [Declarations](#declarations)
+4. [Functions and dispatch](#functions-and-dispatch)
+5. [Control flow](#control-flow)
+6. [Match](#match)
+7. [Operators and casts](#operators-and-casts)
+8. [Errors and cleanup](#errors-and-cleanup)
+9. [Macros](#macros)
+10. [Modules](#modules)
+11. [Standard library](#standard-library)
+12. [Intrinsics](#intrinsics)
+13. [Memory](#memory)
+14. [ABI and output](#abi-and-output)
+15. [Limits](#limits)
+
+---
 
 ## Lexical structure
 
 ```solidify
-# comment
-let x = 42;          # decimal
+# a line comment
+
+/* a block comment
+   /* nested */
+*/
+
+let decimal = 42;
 let hex = 0x2A;
-let bin = 0b101010;
-let oct = 0o52;
+let binary = 0b101010;
+let octal = 0o52;
+let grouped = 1_000_000;
 let ch = 'A';
-let s = "text\n";    # escapes: \n \t \r \\ \" \0
+let text = "escapes: \n \t \r \\ \" \0";
+let yes = true;
+let nothing = none;
 ```
+
+Identifiers are `[A-Za-z_][A-Za-z0-9_]*`. Source is UTF-8, but identifiers stay
+ASCII; strings are byte strings.
 
 Operators are longest-match:
 
 ```
 +  -  *  /  %          ==  !=  <  <=  >  >=
-and  or  not           &  |  ^  <<  >>
-=  +=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=
-..  ?  ?:  !  !!  as  =>  ->  &
+and  or  not           &  |  ^  ~  <<  >>
+=  +=  -=  *=  /=  %=  ..  ?  ?:  !  !!  as  =>  ->  &  *
 ```
 
-## Types
+The language is statement-oriented: statements end with `;`, blocks use
+`{ ... }`, and comments use `#` or nested `/* ... */`.
 
-| Syntax | Meaning |
+---
+
+## Values and layout
+
+Everything in the bootstrap is one 8-byte word unless it is a pointer to an
+aggregate. That single rule explains most of the layout:
+
+| Value | Runtime shape |
 |---|---|
-| `int` | signed word (64-bit in the bootstrap) |
-| `u8`, `u32`, `u64`, `usize` | sized integers; layout is still one word |
-| `f64` | float (parsed; SSE lowering not implemented yet) |
-| `bool` | 0 / 1 |
-| `byte` | one byte |
-| `void` | no value |
-| `*T`, `*const T` | pointer |
-| `[]T`, `[]const T` | slice (pointer plus runtime length) |
-| `[N]T` | fixed array |
-| `?T` | optional |
-| `T !! E` | error union with error set `E` |
-| `any Interface` | interface value (static dispatch in the bootstrap) |
-| `Name[Arg]` | generic type application |
-
-Structs are data-only:
+| integer, `bool`, `byte`, enum tag | one word |
+| pointer | one word |
+| array | pointer to `[len, elem0, elem1, ...]` |
+| slice | pointer to `[~len, root, start]` |
+| struct / class | pointer to one word per field |
+| enum with payload | pointer to `[tag, payload0, ...]` |
+| string literal | raw NUL-terminated bytes |
 
 ```solidify
 type Point = {
     x: int,
     y: int,
 };
-```
 
-Enums are tagged records. Tag ids follow declaration order; payloads are words:
-
-```solidify
 type Token = enum {
     Eof,
-    Ident(text: []const byte),
     Number(value: int),
 };
-```
 
-## Declarations
-
-```solidify
-export func add(a: int, b: int) -> int {
-    return a + b;
-}
-
-func no_return() { }
-
-let answer = 42;              # immutable local
-let mut counter = 0;          # mutable local
-static TABLE = build();       # parsed; compile-time evaluation pending
-
-errors ParseError = { Empty, BadDigit, Overflow };
-
-interface Shape {
-    area(self) -> int;
-}
-
-impl Shape for Circle {
-    func area(self: *Circle) -> int { return 3 * self.r * self.r; }
-}
-
-impl Counter {
-    func new() -> Counter { return Counter { n: 0 }; }
-    func bump(self: *Counter) { self.n += 1; }
-}
-```
-
-`impl Type { ... }` attaches functions to a type without inheritance. `impl Interface for Type { ... }` provides an interface implementation. Dispatch is static: `value.method()` becomes a call to `Type.method` with the receiver as the first word.
-
-Classes are nominal records with methods; `self` is an explicit first parameter:
-
-```solidify
 class Counter {
     n: int;
 
@@ -106,7 +104,137 @@ class Counter {
 }
 ```
 
-## Statements and control flow
+Structs are data-only. Classes are nominal records with methods. Enums are
+tagged records: tag ids are assigned in declaration order, and the first
+payload word follows the tag.
+
+Type spellings recognized by the parser:
+
+```
+int  uint  usize  isize  i8 i16 i32 i64 i128  u8 u16 u32 u64 u128
+f32  f64  bool  byte  void  str
+*T   *const T
+[]T  []const T
+[N]T
+?T
+T !! E
+any Interface
+Name[Arg]
+```
+
+Not every spelling is lowered yet; see [Limits](#limits).
+
+### Arrays and slice views
+
+An array is length-prefixed. A slice is a view with a negated length marker, a
+root pointer, and a start index:
+
+```solidify
+let xs = [10, 20, 30, 40];
+let view = xs[1..3];       # [~2, xs, 1]
+
+view[1] = 99;              # xs[2] is now 99
+if view.len == 2 { ... }   # reads through the view
+```
+
+Nested views flatten to the root. Writes always reach the original array.
+`$push(view, value)` returns a fresh normal array with one more element.
+
+---
+
+## Declarations
+
+```solidify
+let answer = 42;                 # immutable local
+let mut counter = 0;             # mutable local
+static start: int = 40;          # module-level global
+
+type Name = { first: byte, last: byte };
+type Maybe = enum { Nothing, Just(value: int) };
+type Pair[T] = { a: T, b: T };
+
+errors IOError = { NotFound, Denied, BrokenPipe };
+
+interface Shape {
+    area(self) -> int;
+}
+
+impl Shape for Square {
+    func area(self: *Square) -> int { return self.side * self.side; }
+}
+
+impl Counter {
+    func new() -> Counter { return Counter { n: 0 }; }
+    func bump(self: *Counter) -> int { return self.n + 1; }
+}
+```
+
+`static` declarations are evaluated once, in declaration order, before `main`.
+They are ordinary global slots; functions read and write them by name. Keep
+their initializers simple: they run inside `_start` before the allocator is
+available, so allocating in a static initializer is not supported.
+
+`impl Type { ... }` attaches functions to a type. `impl Interface for Type`
+provides an interface implementation. Both lower to static symbols named
+`Owner.method`; there are no vtables.
+
+---
+
+## Functions and dispatch
+
+```solidify
+export func add(a: int, b: int) -> int {
+    return a + b;
+}
+
+func noop() -> void { }
+
+func fib(n: int) -> int {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+```
+
+Parameters are ordinary words. `self` is just the first parameter. Calls push
+arguments right-to-left; the callee reads parameter `i` at `[rbp + 16 + 8*i]`
+and returns in `rax`.
+
+Methods are called with dot sugar:
+
+```solidify
+let c = Counter.new();
+c.bump();                 # becomes Counter.bump(c)
+```
+
+Dispatch is static. `c.bump()` resolves to `Counter.bump`; there is no runtime
+method lookup and no inheritance.
+
+### Generics
+
+Generic arguments are erased at codegen. Since every field and element is one
+word, one layout and one implementation serve every instantiation:
+
+```solidify
+type Pair[T] = { a: T, b: T };
+
+impl Pair {
+    func sum(self: *Pair[int]) -> int {
+        return self.a + self.b;
+    }
+}
+
+func pick[T](a: T, b: T) -> T { return b; }
+
+let p = Pair[int] { a: 20, b: 22 };
+let n = p.sum();
+```
+
+`Type[Arg].method` and `f[Arg](...)` resolve to the base `Type.method` and `f`
+symbols. Code that depends on `T`'s own methods or size is not available yet.
+
+---
+
+## Control flow
 
 ```solidify
 if n > 0 {
@@ -118,90 +246,146 @@ if n > 0 {
 }
 
 while cond { ... }
-while cond : (i += 1) { ... }     # continuation step
+while cond : (i += 1) { ... }        # explicit continuation step
 
-for i in 0..n { ... }             # range
-for item in slice { ... }         # slice or view
+do { ... } while cond;               # body runs before the first test
+
+for i in 0..n { ... }                # half-open range
+for item in xs { ... }               # array or slice view
+for i, item in xs { ... }            # index first, value second
 
 loop {
     if done { break; }
 }
 
-match tok {
-    Eof => 0,
-    Ident(s) => s.len,
-    Number(n) => n,
-    otherwise => -1,
+for i in 0..100 {
+    if i == 42 { break; }
+    if i % 2 == 0 { continue; }
 }
-
-after free(buffer);               # normal scope exit
-after_err log_failure();          # error paths only
-raise error.OutOfMemory;
-let value = parse(s) rescue |e| { return 1; };
 ```
 
-`after` / `after_err` run in reverse declaration order on block fallthrough, `return`, `break`, `continue` and error paths. `rescue |e| ...` catches a pending error code.
+`for i, item in xs` binds `i` to the index and `item` to the value. Over a
+range, both names bind to the current value.
 
-## Expressions
+`break` and `continue` run the cleanups of the scopes they leave. They are
+statements; loops themselves do not produce values.
+
+---
+
+## Match
+
+`match` compares enum tags, integer literals, or booleans. The subject is
+evaluated once.
 
 ```solidify
-a + b * c
+match token {
+    Eof => { return 0; },
+    Number(n) => { return n; },
+    otherwise => { return -1; },
+}
+```
+
+```solidify
+let mut label = 0;
+match code {
+    0 => { label = 10; },
+    1 => { label = 20; },
+    2 => { label = 42; },
+    otherwise => { label = -1; },
+}
+```
+
+Enum arms may bind the first payload word with `Name(binding)`. Integer and
+boolean arms compare the subject word directly. `otherwise` is the fallback and
+must come last by convention.
+
+---
+
+## Operators and casts
+
+Arithmetic is checked by default. `+`, `-`, `*`, `/` and `%` trap on overflow or
+division by zero instead of silently wrapping.
+
+```solidify
+let sum = a + b;             # traps if it overflows
+let wrapped = $add_wrap(a, b);   # explicit wrapping add
+let wrapped2 = $sub_wrap(a, b);
+let wrapped3 = $mul_wrap(a, b);
+```
+
+Integer casts are explicit and truncating:
+
+```solidify
+let small = 300 as u8;       # 44
+let wide = -1 as u32;        # 0xffff_ffff
+let bit = value as bool;     # 0 -> false, nonzero -> true
+```
+
+`as` accepts `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `bool`, and the
+full-width names. Narrowing masks or sign-extends; it never checks range.
+
+Other operators:
+
+```solidify
 a == b and c != d
 flags & mask
-value as u8
+flags | bit
+flags ^ toggle
+~flags
+value << 3
+value >> 3
 ptr.field
 arr[i]
-arr[1..4]              # slice view: shares storage
-opt?                   # trap on none
-opt ?: fallback
+arr[1..4]
 &x
 *p
 ```
 
-`not` is logical negation, `~` is bitwise complement. `and` / `or` are eager and expect 0/1.
+`not` is logical negation; `~` is bitwise complement. Conditions are ordinary
+words: zero is false, nonzero is true.
 
-## Slices and views
+---
 
-An array value points to `{len, elems...}`. A slice view points to `{~len, root, start}`:
+## Errors and cleanup
 
-```solidify
-let xs = [10, 20, 30, 40];
-let s = xs[1..4];       # len 3, shares xs
-s[0] = 99;              # xs[1] is now 99
-let t = s[1..3];        # nested views flatten
-for v in t { ... }
-```
-
-`xs.len`, `$len(xs)`, indexing, `for` and `$push` all understand views. `$push` on a view returns a fresh normal array with one more element.
-
-## Generics
-
-Generic arguments are erased at codegen. All fields and elements are one word, so one layout and one implementation serve every instantiation:
+Errors are values stored in one global word, `__err`. There are no exceptions
+and no hidden unwinding.
 
 ```solidify
-type Pair[T] = { a: T, b: T };
+errors ParseError = { Empty, BadDigit, Overflow };
 
-impl Pair {
-    func of(a: int, b: int) -> Pair[int] {
-        return Pair[int] { a: a, b: b };
-    }
-
-    func sum(self: *Pair[int]) -> int {
-        return self.a + self.b;
-    }
+func first(s: []const byte) -> int !! ParseError {
+    if s.len == 0 { raise error.Empty; }
+    return s[0];
 }
 
-func pick[T](a: T, b: T) -> T { return b; }
-
-let p = Pair[int].of(20, 22);
-let n = pick[int](1, 42);
+export func main() -> int {
+    let value = first(data) rescue |e| {
+        return 1;
+    };
+    return value;
+}
 ```
 
-`Type[Arg].method` and `f[Arg](...)` resolve to the base `Type.method` and `f` symbols. There is no static specialization: code that depends on `T`'s own methods or size is not available yet.
+`raise` stores a code, runs cleanups, and returns. Call sites check `__err`; a
+nonzero code unwinds the caller. `rescue |e| { ... }` clears and binds the code,
+then runs the handler. `!call()` is the propagation form.
+
+Cleanups are explicit and reverse-ordered:
+
+```solidify
+after free(buffer);            # every scope exit
+after_err log_failure();       # error paths only
+```
+
+Both run on fallthrough, `return`, `break`, `continue`, and error paths, in
+reverse declaration order.
+
+---
 
 ## Macros
 
-Macros are hygienic AST templates, expanded after parsing and before layout/codegen:
+Macros are hygienic AST templates, expanded after parsing and before layout:
 
 ```solidify
 macro unless(cond, body) => quote {
@@ -217,62 +401,205 @@ export func main() -> int {
 }
 ```
 
-Template-introduced bindings are renamed to avoid capturing call-site names. Macros can expand to statements or expressions, take block arguments, call other macros, and appear inside class methods. Top-level declaration expansion is not implemented yet.
+Template-introduced bindings are renamed so they cannot capture call-site
+names. Macros can expand to statements or expressions, take block arguments,
+call other macros, and appear inside methods. Top-level declaration expansion is
+not implemented yet.
+
+---
+
+## Modules
+
+One file is one module. `use "path";` includes another source file. The
+bootstrap compiler runs as a pure EVM function and cannot read the filesystem,
+so the build driver expands imports before compiling:
+
+```solidify
+use "std/io";
+use "std/math";
+use "std/assert";
+
+export func main() -> int {
+    print("gcd = ");
+    print_int(gcd(84, 36));
+    println("");
+    return 42;
+}
+```
+
+Resolution rules:
+
+- `std/...` resolves against the compiler repository's `std/` directory.
+- Other paths resolve relative to the importing file.
+- `.sld` is added when the path has no suffix.
+- A file is included once per program; import cycles are an error.
+- `export` is documentation today. The compiler does not enforce visibility.
+
+The expander lives in `tools/expand_uses.py` and is called by
+`tools/build-aot.ps1` before the source is sent to the compiler.
+
+---
+
+## Standard library
+
+The standard library is ordinary Solidify source. Import only what you use.
+
+### `std/io`
+
+| Function | Effect |
+|---|---|
+| `print(s)` | write a NUL-terminated string, return byte count |
+| `println(s)` | `print` plus a newline |
+| `print_int(n)` | write a signed decimal integer |
+| `eprint(s)` / `eprintln(s)` | the same, on stderr |
+
+```solidify
+use "std/io";
+println("hello");
+print_int(42);
+```
+
+### `std/str`
+
+| Function | Effect |
+|---|---|
+| `str_len(s)` | length up to the NUL byte |
+| `str_eq(a, b)` | byte equality |
+| `starts_with(s, prefix)` | prefix test |
+| `parse_int(s)` | signed decimal parser, `0` on bad input |
+
+### `std/math`
+
+`abs`, `min`, `max`, `clamp`, `gcd`, `pow`, `is_prime`.
+
+### `std/sort`
+
+`sort(xs)` is an in-place insertion sort over `[]int`; `sum(xs)` totals an
+integer slice.
+
+### `std/mem`
+
+`mem_zero(ptr, n)`, `mem_copy(dst, src, n)`, `words_copy(dst, src, count)`.
+
+### `std/assert`
+
+`assert_eq(actual, expected)` and the `require(cond)` macro. A failed
+requirement prints `assert failed` and exits with status 1.
+
+```solidify
+use "std/assert";
+use "std/math";
+
+export func main() -> int {
+    require(gcd(42, 30) == 6);
+    return 42;
+}
+```
+
+---
 
 ## Intrinsics
 
+Intrinsics start with `$` and are the only direct window onto the machine.
+
 | Intrinsic | Effect |
 |---|---|
-| `$alloc(n)` | bump-allocate `n` bytes, return a pointer |
-| `$push(array, value)` | return a copy with one more word |
-| `$len(array)` | length of an array or view |
-| `$peek8(p)` / `$poke8(p, b)` | read/write one byte |
+| `$alloc(n)` | bump-allocate `n` bytes; returns a pointer |
+| `$push(array, value)` | copy with one more word; returns a normal array |
+| `$len(array)` | length of an array or slice view |
+| `$peek8(p)` | read one byte |
+| `$poke8(p, b)` | write one byte |
 | `$copy(dst, src, n)` | `rep movsb` |
+| `$print(s)` | write a NUL-terminated string, return byte count |
+| `$println(s)` | `$print` plus newline |
 | `$read(fd, buf, n)` | `read(2)` |
 | `$write(fd, buf, n)` | `write(2)` |
 | `$open(path, flags, mode)` | `open(2)` |
 | `$close(fd)` | `close(2)` |
 | `$exit(status)` | `exit(2)` |
+| `$add_wrap(a, b)` | wrapping add |
+| `$sub_wrap(a, b)` | wrapping subtract |
+| `$mul_wrap(a, b)` | wrapping multiply |
 
-Strings are raw NUL-terminated bytes in the bootstrap, so pass an explicit byte count to `$write`.
+String literals are raw NUL-terminated bytes. `$write` needs an explicit count;
+`$print` scans for the terminator.
 
-## Error model
+---
 
-Errors are values, not exceptions:
+## Memory
 
-```solidify
-errors ParseError = { Empty, BadDigit };
+There is no garbage collector and no hidden allocation. `$alloc` is a bump
+allocator over anonymous `mmap`:
 
-func first(s: []const byte) -> int !! ParseError {
-    if s.len == 0 { raise error.Empty; }
-    return s[0];
-}
-
-export func main() -> int {
-    let b = first(data) rescue |e| {
-        return 1;
-    };
-    return b;
-}
-```
-
-`raise` stores a code in the global `__err` word and returns after running cleanups. Every call site checks `__err`; a nonzero code unwinds the caller. `rescue` clears and binds the code, then runs its handler.
-
-## Complete example
+- 1 MiB chunks, 16-byte aligned;
+- memory is never freed;
+- arrays store their length in the first word;
+- slice views share the root array;
+- structs and classes are pointer-backed records with one word per field.
 
 ```solidify
-# Sum the positive values of a slice view.
-
-export func main() -> int {
-    let xs = [10, -20, 30, -40, 50];
-    let middle = xs[1..4];
-
-    let mut total = 0;
-    for v in middle {
-        if v > 0 { total += v; }
-    }
-
-    if total == 30 { return 42; }
-    return total;
-}
+let buf = $alloc(64);
+$poke8(buf, 65);             # 'A'
+$write(1, buf, 1);
 ```
+
+`after` is how resources are released. Ownership is a design decision, not a
+runtime feature.
+
+---
+
+## ABI and output
+
+The compiler emits a Mach-O 64-bit x86-64 executable for macOS:
+
+- 32-byte `mach_header_64`, six load commands;
+- one `__TEXT` segment with `__text` and `__data`;
+- `LC_MAIN` points at a small `_start` stub;
+- `_start` initializes `static` globals, calls `main`, and exits with its value;
+- calls are `rel32`; data references are RIP-relative;
+- strings and global slots live in `__data`.
+
+The calling convention is deliberately small:
+
+```
+arguments   pushed right-to-left, caller drops 8 * n bytes
+parameter i [rbp + 16 + 8*i]
+local j     [rbp - 8*(j+1)]
+return      rax
+```
+
+There is no libc. `$read`, `$write`, `$open`, `$close` and `$exit` are macOS
+syscalls.
+
+---
+
+## Limits
+
+These are the honest edges of the bootstrap:
+
+- Floats are parsed and can be stored as words, but SSE arithmetic is not
+  implemented yet.
+- `?T`, tuples, `any Interface`, and some type spellings are parsed but not
+  fully lowered.
+- Optionals use `0` as `none`, so `Some(0)` is not representable.
+- Generics are erased, not monomorphized per instantiation.
+- There is no type checker, borrow checker, closures, inheritance, operator
+  overloading, or destructor pass.
+- Modules are textual includes; there are no namespaces and no visibility
+  enforcement.
+- `via_ir` stays off: the bootstrap must fit in the non-IR solc backend and the
+  test emulator's 5,000,000-instruction cap.
+
+The compiler, tests, standard library and examples all live in one repository.
+If a feature is not in this guide and not covered by a test, treat it as
+experimental.
+
+---
+
+## Learning path
+
+1. Read `examples/hello_world.sld` for the smallest executable.
+2. Read `tests/` for one focused program per feature.
+3. Read `examples/library_tour.sld` for modules and the standard library.
+4. Read `src/Parser.sol` and `src/Asm.sol` for the implementation.
+5. Read `docs/how-it-works.md` for the full pipeline.

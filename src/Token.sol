@@ -15,7 +15,7 @@ enum Tok {
     Arrow, MatchArrow, Range, BangBang, Elvis, Dollar,
 
     KwFunc, KwLet, KwMut, KwConst, KwStatic, KwType, KwInterface, KwImpl,
-    KwFor, KwIn, KwAny, KwIf, KwElse, KwWhile, KwLoop, KwMatch,
+    KwFor, KwIn, KwAny, KwIf, KwElse, KwWhile, KwDo, KwLoop, KwMatch,
     KwOtherwise, KwBreak, KwContinue, KwReturn, KwAfter, KwAfterErr,
     KwRaise, KwRescue, KwExport, KwUse, KwSelf, KwEnum, KwAs,
     KwNot, KwAnd, KwOr, KwTrue, KwFalse, KwNone, KwErrors, KwExtern, KwVoid,

@@ -210,18 +210,60 @@ library Asm {
         put1(s, 0x48); put1(s, 0x0f); put1(s, 0xb6); put1(s, 0xc0);
     }
 
+    /// `as` is an explicit, truncating integer cast. The target spelling is
+    /// enough here: the bootstrap keeps every scalar in one 64-bit word.
+    function emitCast(EmitState memory s, string memory target) internal pure {
+        bytes32 h = keccak256(bytes(target));
+        if (h == keccak256("u8") || h == keccak256("byte")) {
+            put1(s, 0x48); put1(s, 0x25);
+            emit32(s.code, s.off, 0xff); s.off += 4;
+        } else if (h == keccak256("u16")) {
+            put1(s, 0x48); put1(s, 0x25);
+            emit32(s.code, s.off, 0xffff); s.off += 4;
+        } else if (h == keccak256("u32")) {
+            put1(s, 0x89); put1(s, 0xc0);                    // mov eax,eax
+        } else if (h == keccak256("i8")) {
+            put1(s, 0x48); put1(s, 0x0f); put1(s, 0xbe); put1(s, 0xc0);
+        } else if (h == keccak256("i16")) {
+            put1(s, 0x48); put1(s, 0x0f); put1(s, 0xbf); put1(s, 0xc0);
+        } else if (h == keccak256("i32")) {
+            put1(s, 0x48); put1(s, 0x63); put1(s, 0xc0);     // movsxd rax,eax
+        } else if (h == keccak256("bool")) {
+            put1(s, 0x48); put1(s, 0x85); put1(s, 0xc0);     // test rax,rax
+            put1(s, 0x0f); put1(s, 0x95); put1(s, 0xc0);     // setne al
+            put1(s, 0x48); put1(s, 0x0f); put1(s, 0xb6); put1(s, 0xc0);
+        }
+    }
+
+    /// Skip a `ud2` only when the overflow flag is clear.
+    function emitOverflowTrap(EmitState memory s) internal pure {
+        put1(s, 0x71); put1(s, 0x02); // jno +2
+        put1(s, 0x0f); put1(s, 0x0b); // ud2
+    }
+
+    function emitDivZeroTrap(EmitState memory s) internal pure {
+        put1(s, 0x48); put1(s, 0x85); put1(s, 0xdb); // test rbx,rbx
+        put1(s, 0x75); put1(s, 0x02);                // jnz +2
+        put1(s, 0x0f); put1(s, 0x0b);                // ud2
+    }
+
     /// Combine lhs in rax with rhs in rbx, leaving the result in rax.
     function emitBinOp(EmitState memory s, bytes32 op) internal pure {
         if (op == keccak256("+")) {
             put1(s, 0x48); put1(s, 0x01); put1(s, 0xd8);
+            emitOverflowTrap(s);
         } else if (op == keccak256("-")) {
             put1(s, 0x48); put1(s, 0x29); put1(s, 0xd8);
+            emitOverflowTrap(s);
         } else if (op == keccak256("*")) {
             put1(s, 0x48); put1(s, 0x0f); put1(s, 0xaf); put1(s, 0xc3);
+            emitOverflowTrap(s);
         } else if (op == keccak256("/")) {
+            emitDivZeroTrap(s);
             put1(s, 0x48); put1(s, 0x99);
             put1(s, 0x48); put1(s, 0xf7); put1(s, 0xfb);
         } else if (op == keccak256("%")) {
+            emitDivZeroTrap(s);
             put1(s, 0x48); put1(s, 0x99);
             put1(s, 0x48); put1(s, 0xf7); put1(s, 0xfb);
             put1(s, 0x48); put1(s, 0x89); put1(s, 0xd0);
@@ -652,7 +694,7 @@ library Asm {
         s.errVar = varIndex(s, "__err");
 
         gatherTypes(a, root, s);
-        emitStart(s);
+        emitStart(a, root, s);
         emitAllocator(s);
 
         for (uint i = 0; i < a.slots[root].kids.length; i++) {
@@ -828,8 +870,26 @@ library Asm {
 
     // ---- _start stub ---------------------------------------------------------
 
-    function emitStart(EmitState memory s) internal pure {
+    /// Evaluate top-level `static` initializers once, before `main`.
+    function emitStatics(Arena memory a, uint32 root, EmitState memory s) internal pure {
+        s.nlocal = 0;
+        s.nCleanup = 0;
+        s.nLoop = 0;
+        s.nBreak = 0;
+        s.nCont = 0;
+        s.suppress = 0;
+        for (uint i = 0; i < a.slots[root].kids.length; i++) {
+            Node memory d = a.slots[a.slots[root].kids[i]];
+            if (d.kind != NodeKind.StaticDecl || d.b == AstLib.NIL) continue;
+            emitExpr(a, d.b, s);
+            put1(s, 0x58); // pop rax
+            storeName(s, d.text);
+        }
+    }
+
+    function emitStart(Arena memory a, uint32 root, EmitState memory s) internal pure {
         put1(s, 0x31); put1(s, 0xed);                 // xor ebp, ebp
+        emitStatics(a, root, s);
         put1(s, 0xe8);
         recordFixup(s, s.off, nameHash("main"), 2);
         emit32(s.code, s.off, 0);
@@ -847,6 +907,7 @@ library Asm {
         return k == NodeKind.Block || k == NodeKind.LetStmt ||
                k == NodeKind.AssignStmt || k == NodeKind.ReturnStmt ||
                k == NodeKind.IfStmt || k == NodeKind.WhileStmt ||
+               k == NodeKind.DoStmt ||
                k == NodeKind.ForStmt || k == NodeKind.LoopStmt ||
                k == NodeKind.MatchStmt || k == NodeKind.AfterStmt ||
                k == NodeKind.RaiseStmt || k == NodeKind.ExprStmt ||
@@ -950,6 +1011,15 @@ library Asm {
             return;
         }
         if (n.kind == NodeKind.Binary) {
+            if (nameEq(n.text, "as")) {
+                emitExpr(a, n.a, s);
+                put1(s, 0x58);
+                if (a.slots[n.b].kind == NodeKind.Name) {
+                    emitCast(s, a.slots[n.b].text);
+                }
+                put1(s, 0x50);
+                return;
+            }
             emitExpr(a, n.a, s); // lhs
             emitExpr(a, n.b, s); // rhs
             put1(s, 0x5b);       // pop rbx = rhs
@@ -1081,6 +1151,55 @@ library Asm {
         s.off += 4;
     }
 
+    /// Print a NUL-terminated byte string to stdout. The length is found by
+    /// scanning, so ordinary string literals work without a length argument.
+    function emitNulPrint(Arena memory a, Node memory n, EmitState memory s, bool newline)
+        internal pure
+    {
+        uint32 nargs = uint32(a.slots[n.b].kids.length);
+        if (nargs > 0) emitExpr(a, a.slots[n.b].kids[0], s);
+        else { put1(s, 0x6a); put1(s, 0x00); }
+        put1(s, 0x58);                                    // pop rax (string)
+        put1(s, 0x48); put1(s, 0x89); put1(s, 0xc3);      // mov rbx, rax
+        put1(s, 0x31); put1(s, 0xc9);                     // xor ecx, ecx
+        uint32 loopStart = s.off;
+        put1(s, 0x80); put1(s, 0x3c); put1(s, 0x0b); put1(s, 0x00); // cmp byte [rbx+rcx],0
+        put1(s, 0x0f); put1(s, 0x84);
+        uint32 doneSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x48); put1(s, 0xff); put1(s, 0xc1);      // inc rcx
+        put1(s, 0xe9);
+        emit32(s.code, s.off, uint32(int32(loopStart) - int32(s.off) - 4));
+        s.off += 4;
+        uint32 done = s.off;
+        patchRel(s, doneSite, done);
+
+        put1(s, 0xbf); emit32(s.code, s.off, 1); s.off += 4; // mov edi,1
+        put1(s, 0x48); put1(s, 0x89); put1(s, 0xde);      // mov rsi,rbx
+        put1(s, 0x48); put1(s, 0x89); put1(s, 0xca);      // mov rdx,rcx
+        put1(s, 0xb8); emit32(s.code, s.off, 0x02000004); s.off += 4; // SYS_write
+        put1(s, 0x0f); put1(s, 0x05);                     // syscall
+
+        if (!newline) {
+            put1(s, 0x50);                                // return bytes written
+            return;
+        }
+
+        uint32 idx = s.nstr;
+        s.strings[idx] = bytes("\n");
+        s.nstr++;
+        put1(s, 0x48); put1(s, 0x8d); put1(s, 0x35);      // lea rsi,[rip+newline]
+        recordFixup(s, uint32(s.off), idx, 1);
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0xbf); emit32(s.code, s.off, 1); s.off += 4; // mov edi,1
+        put1(s, 0xba); emit32(s.code, s.off, 1); s.off += 4; // mov edx,1
+        put1(s, 0xb8); emit32(s.code, s.off, 0x02000004); s.off += 4;
+        put1(s, 0x0f); put1(s, 0x05);
+        put1(s, 0x6a); put1(s, 0x00);                     // println returns 0
+    }
+
     /// Evaluate up to three arguments right-to-left, pop them into the syscall
     /// registers, then execute `syscall` and leave the result on the stack.
     function emitSyscall(
@@ -1133,6 +1252,8 @@ library Asm {
             return;
         }
         if (h == keccak256("$write")) { emitSyscall(a, n, s, 0x02000004); return; }
+        if (h == keccak256("$print")) { emitNulPrint(a, n, s, false); return; }
+        if (h == keccak256("$println")) { emitNulPrint(a, n, s, true); return; }
         if (h == keccak256("$read")) { emitSyscall(a, n, s, 0x02000003); return; }
         if (h == keccak256("$open")) { emitSyscall(a, n, s, 0x02000005); return; }
         if (h == keccak256("$close")) { emitSyscall(a, n, s, 0x02000006); return; }
@@ -1150,6 +1271,25 @@ library Asm {
                 put1(s, 0x31); put1(s, 0xc0);
             }
             emitCallAlloc(s);
+            put1(s, 0x50);
+            return;
+        }
+
+        if (h == keccak256("$add_wrap") || h == keccak256("$sub_wrap") ||
+            h == keccak256("$mul_wrap"))
+        {
+            if (nargs < 2) { put1(s, 0x6a); put1(s, 0x00); return; }
+            emitExpr(a, a.slots[n.b].kids[0], s);
+            emitExpr(a, a.slots[n.b].kids[1], s);
+            put1(s, 0x5b); // pop rbx (rhs)
+            put1(s, 0x58); // pop rax (lhs)
+            if (h == keccak256("$mul_wrap")) {
+                put1(s, 0x48); put1(s, 0x0f); put1(s, 0xaf); put1(s, 0xc3);
+            } else if (h == keccak256("$sub_wrap")) {
+                put1(s, 0x48); put1(s, 0x29); put1(s, 0xd8);
+            } else {
+                put1(s, 0x48); put1(s, 0x01); put1(s, 0xd8);
+            }
             put1(s, 0x50);
             return;
         }
@@ -1649,6 +1789,11 @@ library Asm {
             return;
         }
 
+        if (n.kind == NodeKind.DoStmt) {
+            emitDoWhile(a, n, s);
+            return;
+        }
+
         if (n.kind == NodeKind.ForStmt) {
             emitFor(a, n, s);
             return;
@@ -2003,8 +2148,20 @@ library Asm {
         uint32 nextSite = 0;
 
         if (!nameEq(arm.text, "otherwise")) {
-            (uint32 tagId, bool found) = resolveArmTag(s, key, arm.text);
-            nextSite = found ? emitTagCompare(s, subjDisp, tagId) : emitJump(s);
+            if (hasPrefix(arm.text, "#")) {
+                // Integer or boolean pattern: compare the subject word directly.
+                loadDisp(s, subjDisp, false);
+                put1(s, 0x48); put1(s, 0x3d); // cmp rax, imm32
+                emit32(s.code, s.off, uint32(uint256(arm.number)));
+                s.off += 4;
+                put1(s, 0x0f); put1(s, 0x85);
+                nextSite = s.off;
+                emit32(s.code, s.off, 0);
+                s.off += 4;
+            } else {
+                (uint32 tagId, bool found) = resolveArmTag(s, key, arm.text);
+                nextSite = found ? emitTagCompare(s, subjDisp, tagId) : emitJump(s);
+            }
         }
 
         uint32 mark = s.nlocal;
@@ -2067,6 +2224,23 @@ library Asm {
         uint32 jmpBack = emitJump(s);
         emit32(s.code, jmpBack, uint32(int32(loopStart) - int32(jmpBack) - 4));
         leaveLoop(s, s.off, loopStart);
+    }
+
+    /// `do { body } while cond;` — the body runs before the first test.
+    /// `continue` jumps to the condition, `break` jumps past it.
+    function emitDoWhile(Arena memory a, Node memory n, EmitState memory s) internal pure {
+        uint32 loopStart = s.off;
+        enterLoop(s);
+        emitNode(a, n.a, s); // body
+
+        uint32 stepOff = s.off;
+        emitExpr(a, n.b, s);
+        put1(s, 0x58);
+        put1(s, 0x48); put1(s, 0x85); put1(s, 0xc0); // test rax, rax
+        put1(s, 0x0f); put1(s, 0x85);                // jnz loopStart
+        emit32(s.code, s.off, uint32(int32(loopStart) - int32(s.off) - 4));
+        s.off += 4;
+        leaveLoop(s, s.off, stepOff);
     }
 
     // ---- frame slot access ---------------------------------------------------
@@ -2139,6 +2313,7 @@ library Asm {
         enterLoop(s);
         uint32 mark = s.nlocal;
         bind(s, n.text, varDisp, 0);
+        if (n.c != AstLib.NIL) bind(s, a.slots[n.c].text, varDisp, 0);
         emitNode(a, n.b, s); // body
         s.nlocal = mark;
 
@@ -2235,7 +2410,12 @@ library Asm {
 
         enterLoop(s);
         uint32 mark = s.nlocal;
-        bind(s, n.text, vDisp, inferTypeKey(a, s, n.a) & 0x7FFFFFFF);
+        if (n.c != AstLib.NIL) {
+            bind(s, n.text, iDisp, 0);
+            bind(s, a.slots[n.c].text, vDisp, inferTypeKey(a, s, n.a) & 0x7FFFFFFF);
+        } else {
+            bind(s, n.text, vDisp, inferTypeKey(a, s, n.a) & 0x7FFFFFFF);
+        }
         emitNode(a, n.b, s); // body
         s.nlocal = mark;
 

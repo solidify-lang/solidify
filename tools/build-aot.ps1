@@ -150,7 +150,13 @@ try {
         $full = if ([IO.Path]::IsPathRooted($file)) { $file } else { Join-Path $root $file }
         if (-not (Test-Path $full)) { Write-Host "  missing: $file"; continue }
         $name = [IO.Path]::GetFileNameWithoutExtension($full)
-        $src = [IO.File]::ReadAllBytes($full)
+        $expanded = Join-Path $cacheDir "expanded-$name.sld"
+        & python (Join-Path $root 'tools/expand_uses.py') $full $expanded
+        if ($LASTEXITCODE -ne 0) {
+            $rows += [pscustomobject]@{ name=$name; state='import error'; nodes=0; bytes=0; front=0; cc='mach-o' }
+            continue
+        }
+        $src = [IO.File]::ReadAllBytes($expanded)
         $srcHash = Sha256Hex $src
         $out = Join-Path $outDir "$name.out"
         $cacheFile = Join-Path $cacheDir "$name.json"
