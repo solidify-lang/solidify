@@ -7,9 +7,7 @@ export type MachoInput = {
     str_lens: WVec,
     nvars: int,
     entry_off: int,
-    fix_offs: WVec,
-    fix_targets: WVec,
-    fix_var: WVec,
+    fixups: WVec,
 };
 
 type Layout = {
@@ -32,7 +30,7 @@ func layout(inp: MachoInput) -> Layout {
     let mut str_bytes = 0;
     let mut i = 0;
     while i < inp.strs.len : (i += 1) {
-        str_bytes += wvec_get(inp.str_lens, i) + 1;
+        str_bytes += $peek64(inp.str_lens.data + i * 8) + 1;
     }
     let var_base = round_up(str_bytes, 8);
     let data_off = round_up(text_off + inp.code.len, 16);
@@ -125,16 +123,9 @@ func string_offsets(inp: MachoInput) -> WVec {
     let mut i = 0;
     while i < inp.strs.len : (i += 1) {
         wvec_push(offs, running);
-        running += wvec_get(inp.str_lens, i) + 1;
+        running += $peek64(inp.str_lens.data + i * 8) + 1;
     }
     return offs;
-}
-
-func fix_addr(inp: MachoInput, l: Layout, offs: WVec, i: int) -> int {
-    if wvec_get(inp.fix_var, i) != 0 {
-        return l.data_off + l.var_base + 8 * wvec_get(inp.fix_targets, i);
-    }
-    return l.data_off + wvec_get(offs, wvec_get(inp.fix_targets, i));
 }
 
 export func macho_link(inp: MachoInput) -> Buf {
@@ -149,15 +140,31 @@ export func macho_link(inp: MachoInput) -> Buf {
     let mut off = l.data_off;
     let mut i = 0;
     while i < inp.strs.len : (i += 1) {
-        $copy(b.data + off, wvec_get(inp.strs, i), wvec_get(inp.str_lens, i));
-        off += wvec_get(inp.str_lens, i) + 1;
+        $copy(b.data + off, $peek64(inp.strs.data + i * 8), $peek64(inp.str_lens.data + i * 8));
+        off += $peek64(inp.str_lens.data + i * 8) + 1;
     }
-    i = 0;
-    while i < inp.fix_offs.len : (i += 1) {
-        let fo = wvec_get(inp.fix_offs, i);
-        buf_patch32(b, l.text_off + fo, fix_addr(inp, l, offs, i) - (l.text_off + fo + 4));
-    }
+    apply_fixups(inp, l, offs, b.data + l.text_off);
     return b;
+}
+
+# Packed fixups: offset | index<<32. Sign bit of index = variable.
+func apply_fixups(inp: MachoInput, l: Layout, offs: WVec, base: *u8) -> int {
+    let mut fp = inp.fixups.data;
+    let fend = fp + inp.fixups.len * 8;
+    while fp < fend {
+        let word = $peek64(fp);
+        let hi = word >> 32;
+        let fo = word ^ (hi << 32);
+        let mut addr = 0;
+        if hi < 0 {
+            addr = l.data_off + l.var_base + 8 * (hi & 2147483647);
+        } else {
+            addr = l.data_off + $peek64(offs.data + hi * 8);
+        }
+        $poke32(base + fo, addr - (l.text_off + fo + 4));
+        fp += 8;
+    }
+    return 0;
 }
 
 func write_zeros(fd: int, staging: Buf, n: int) -> int {
@@ -179,10 +186,7 @@ export func macho_write_file(inp: MachoInput, path: []const byte) -> int {
     let offs = string_offsets(inp);
 
     let mut i = 0;
-    while i < inp.fix_offs.len : (i += 1) {
-        let fo = wvec_get(inp.fix_offs, i);
-        buf_patch32(inp.code, fo, fix_addr(inp, l, offs, i) - (l.text_off + fo + 4));
-    }
+    apply_fixups(inp, l, offs, inp.code.data);
 
     let fd = $open(path, 1537, 420);
     if fd < 0 {
@@ -211,12 +215,12 @@ export func macho_write_file(inp: MachoInput, path: []const byte) -> int {
     let stage = buf_new(65536);
     i = 0;
     while i < inp.strs.len : (i += 1) {
-        let slen = wvec_get(inp.str_lens, i);
+        let slen = $peek64(inp.str_lens.data + i * 8);
         if stage.len + slen + 1 > 65536 {
             $write(fd, stage.data, stage.len);
             stage.len = 0;
         }
-        buf_put_bytes(stage, wvec_get(inp.strs, i), slen);
+        buf_put_bytes(stage, $peek64(inp.strs.data + i * 8), slen);
         buf_put8(stage, 0);
     }
     if stage.len > 0 {

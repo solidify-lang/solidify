@@ -29,14 +29,18 @@ export func buf_reserve(b: Buf, extra: int) -> int {
 }
 
 export func buf_put8(b: Buf, v: int) -> int {
-    buf_reserve(b, 1);
+    if b.len >= b.cap {
+        buf_reserve(b, 1);
+    }
     $poke8(b.data + b.len, v & 255);
     b.len += 1;
     return 1;
 }
 
 export func buf_put_bytes(b: Buf, src: *u8, n: int) -> int {
-    buf_reserve(b, n);
+    if b.len + n > b.cap {
+        buf_reserve(b, n);
+    }
     $copy(b.data + b.len, src, n);
     b.len += n;
     return n;
@@ -51,14 +55,18 @@ export func buf_put_cstr(b: Buf, s: []const byte) -> int {
 }
 
 export func buf_put32(b: Buf, v: int) -> int {
-    buf_reserve(b, 4);
+    if b.len + 4 > b.cap {
+        buf_reserve(b, 4);
+    }
     $poke32(b.data + b.len, v);
     b.len += 4;
     return 4;
 }
 
 export func buf_put64(b: Buf, v: int) -> int {
-    buf_reserve(b, 8);
+    if b.len + 8 > b.cap {
+        buf_reserve(b, 8);
+    }
     $poke64(b.data + b.len, v);
     b.len += 8;
     return 8;
@@ -85,16 +93,12 @@ export func buf_put_zeros(b: Buf, n: int) -> int {
 }
 
 export func buf_patch32(b: Buf, off: int, v: int) -> int {
-    $poke8(b.data + off, v & 255);
-    $poke8(b.data + off + 1, (v >> 8) & 255);
-    $poke8(b.data + off + 2, (v >> 16) & 255);
-    $poke8(b.data + off + 3, (v >> 24) & 255);
+    $poke32(b.data + off, v);
     return 4;
 }
 
 export func buf_patch64(b: Buf, off: int, v: int) -> int {
-    buf_patch32(b, off, v);
-    buf_patch32(b, off + 4, v >> 32);
+    $poke64(b.data + off, v);
     return 8;
 }
 

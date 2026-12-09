@@ -5,9 +5,8 @@ export type Codegen = {
     code: Buf,
     strs: WVec,
     str_lens: WVec,
-    fix_offs: WVec,
-    fix_targets: WVec,
-    fix_var: WVec,
+    fixups: WVec,
+    fix_cur: int,
     labels: WVec,
     label_offs: WVec,
     label_slots: WVec,
@@ -15,16 +14,19 @@ export type Codegen = {
     br_offs: WVec,
     br_labels: WVec,
     frame_site: int,
+    tmpl_write: *u8,
+    tmpl_ret: *u8,
+    tmpl_pro: *u8,
+    tmpl_epi: *u8,
 };
 
 export func cg_new() -> Codegen {
-    return Codegen {
+    let c = Codegen {
         code: buf_new(65536),
         strs: wvec_new(1024),
         str_lens: wvec_new(1024),
-        fix_offs: wvec_new(1024),
-        fix_targets: wvec_new(1024),
-        fix_var: wvec_new(1024),
+        fixups: wvec_new(1024),
+        fix_cur: 0,
         labels: wvec_new(1024),
         label_offs: wvec_new(1024),
         label_slots: wvec_new(1024),
@@ -32,7 +34,53 @@ export func cg_new() -> Codegen {
         br_offs: wvec_new(256),
         br_labels: wvec_new(256),
         frame_site: 0,
+        tmpl_write: 0,
+        tmpl_ret: 0,
+        tmpl_pro: 0,
+        tmpl_epi: 0,
     };
+    c.fix_cur = c.fixups.data;
+    let tw = $alloc(30);
+    $poke8(tw, 104);
+    $poke8(tw + 5, 72);
+    $poke8(tw + 6, 141);
+    $poke8(tw + 7, 5);
+    $poke8(tw + 12, 80);
+    $poke8(tw + 13, 104);
+    $poke8(tw + 18, 95);
+    $poke8(tw + 19, 94);
+    $poke8(tw + 20, 90);
+    $poke8(tw + 21, 184);
+    $poke32(tw + 22, 33554436);
+    $poke8(tw + 26, 15);
+    $poke8(tw + 27, 5);
+    $poke8(tw + 28, 80);
+    $poke8(tw + 29, 88);
+    c.tmpl_write = tw;
+    let tr = $alloc(10);
+    $poke8(tr, 104);
+    $poke8(tr + 5, 88);
+    $poke8(tr + 6, 80);
+    $poke8(tr + 7, 88);
+    $poke8(tr + 8, 201);
+    $poke8(tr + 9, 195);
+    c.tmpl_ret = tr;
+    let tp = $alloc(11);
+    $poke8(tp, 85);
+    $poke8(tp + 1, 72);
+    $poke8(tp + 2, 137);
+    $poke8(tp + 3, 229);
+    $poke8(tp + 4, 72);
+    $poke8(tp + 5, 129);
+    $poke8(tp + 6, 236);
+    c.tmpl_pro = tp;
+    let te = $alloc(4);
+    $poke8(te, 49);
+    $poke8(te + 1, 192);
+    $poke8(te + 2, 201);
+    $poke8(te + 3, 195);
+    c.tmpl_epi = te;
+    return c;
 }
 
 func e8(c: Codegen, v: int) -> int {
@@ -43,11 +91,25 @@ func e32(c: Codegen, v: int) -> int {
     return buf_put32(c.code, v);
 }
 
-func add_fix(c: Codegen, target: int, is_var: int) -> int {
-    wvec_push(c.fix_offs, c.code.len);
-    wvec_push(c.fix_targets, target);
-    wvec_push(c.fix_var, is_var);
+# Packed fixup: offset | index<<32. Sign bit of index = variable.
+func pack_push(c: Codegen, word: int) -> int {
+    if c.fixups.len >= c.fixups.cap {
+        wvec_push(c.fixups, word);
+        c.fix_cur = c.fixups.data + c.fixups.len * 8;
+    } else {
+        $poke64(c.fix_cur, word);
+        c.fix_cur += 8;
+        c.fixups.len += 1;
+    }
     return 0;
+}
+
+func add_fix(c: Codegen, target: int, is_var: int) -> int {
+    let mut hi = target;
+    if is_var != 0 {
+        hi = -2147483648 + target;
+    }
+    return pack_push(c, c.code.len ^ (hi << 32));
 }
 
 export func cg_add_string(c: Codegen, ptr: int, len: int) -> int {
@@ -348,18 +410,24 @@ export func cg_allocator(c: Codegen) -> int {
 
 export func cg_func_open(c: Codegen, name: []const byte, frame: int) -> int {
     def_label(c, name);
-    push_reg(c, 5);
-    mov_rr(c, 5, 4);
-    e8(c, 72); e8(c, 129); e8(c, 236);
-    c.frame_site = c.code.len;
-    e32(c, frame);
+    let base = c.code.len;
+    if base + 11 > c.code.cap {
+        buf_reserve(c.code, 11);
+    }
+    $copy(c.code.data + base, c.tmpl_pro, 11);
+    $poke32(c.code.data + base + 7, frame);
+    c.frame_site = base + 7;
+    c.code.len = base + 11;
     return 0;
 }
 
 export func cg_func_close(c: Codegen, frame: int) -> int {
-    xor_r32(c, 0, 0);
-    e8(c, 201);
-    e8(c, 195);
+    let base = c.code.len;
+    if base + 4 > c.code.cap {
+        buf_reserve(c.code, 4);
+    }
+    $copy(c.code.data + base, c.tmpl_epi, 4);
+    c.code.len = base + 4;
     buf_patch32(c.code, c.frame_site, frame);
     return 0;
 }
@@ -377,41 +445,34 @@ export func cg_call_main(c: Codegen) -> int {
 }
 
 export func cg_write(c: Codegen, fd: int, str_idx: int, n: int) -> int {
-    # One reserve, direct pokes. Hot path.
+    # Template copy plus two pokes. Hot path.
     let base = c.code.len;
-    buf_reserve(c.code, 30);
-    let d = c.code.data + base;
-    $poke8(d, 104);
-    $poke32(d + 1, n);
-    $poke8(d + 5, 72);
-    $poke8(d + 6, 141);
-    $poke8(d + 7, 5);
-    wvec_push(c.fix_offs, base + 8);
-    wvec_push(c.fix_targets, str_idx);
-    wvec_push(c.fix_var, 0);
-    $poke32(d + 8, 0);
-    $poke8(d + 12, 80);
-    $poke8(d + 13, 104);
-    $poke32(d + 14, fd);
-    $poke8(d + 18, 95);
-    $poke8(d + 19, 94);
-    $poke8(d + 20, 90);
-    $poke8(d + 21, 184);
-    $poke32(d + 22, 33554436);
-    $poke8(d + 26, 15);
-    $poke8(d + 27, 5);
-    $poke8(d + 28, 80);
-    $poke8(d + 29, 88);
+    if base + 30 > c.code.cap {
+        buf_reserve(c.code, 30);
+    }
+    $copy(c.code.data + base, c.tmpl_write, 30);
+    $poke32(c.code.data + base + 1, n);
+    $poke32(c.code.data + base + 14, fd);
+    let word = (base + 8) ^ (str_idx << 32);
+    if c.fixups.len >= c.fixups.cap {
+        wvec_push(c.fixups, word);
+        c.fix_cur = c.fixups.data + c.fixups.len * 8;
+    } else {
+        $poke64(c.fix_cur, word);
+        c.fix_cur += 8;
+        c.fixups.len += 1;
+    }
     c.code.len = base + 30;
     return 0;
 }
 
 export func cg_return(c: Codegen, v: int) -> int {
-    push_imm32(c, v);
-    pop_reg(c, 0);
-    push_reg(c, 0);
-    pop_reg(c, 0);
-    e8(c, 201);
-    e8(c, 195);
+    let base = c.code.len;
+    if base + 10 > c.code.cap {
+        buf_reserve(c.code, 10);
+    }
+    $copy(c.code.data + base, c.tmpl_ret, 10);
+    $poke32(c.code.data + base + 1, v);
+    c.code.len = base + 10;
     return 0;
 }

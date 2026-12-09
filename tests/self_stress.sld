@@ -75,8 +75,13 @@ export func main() -> int {
     # One big main: 120k statements.
     cg_func_open(cg, "main", 8);
     i = 0;
+    let mut idx = 0;
     while i < nstmts : (i += 1) {
-        cg_write(cg, 1, i % nstrs, wvec_get(slens, i % nstrs));
+        cg_write(cg, 1, idx, $peek64(slens.data + idx * 8));
+        idx += 1;
+        if idx >= nstrs {
+            idx = 0;
+        }
     }
     cg_return(cg, 42);
     cg_func_close(cg, 8);
@@ -105,9 +110,7 @@ export func main() -> int {
         str_lens: slens,
         nvars: 3,
         entry_off: 0,
-        fix_offs: cg.fix_offs,
-        fix_targets: cg.fix_targets,
-        fix_var: cg.fix_var,
+        fixups: cg.fixups,
     };
     let fsize = macho_write_file(inp, "out/stress_program.out");
     if fsize < 0 {

@@ -237,9 +237,7 @@ export func main() -> int {
         str_lens: cg.str_lens,
         nvars: 3,
         entry_off: 0,
-        fix_offs: cg.fix_offs,
-        fix_targets: cg.fix_targets,
-        fix_var: cg.fix_var,
+        fixups: cg.fixups,
     };
     let out = macho_link(inp);
 

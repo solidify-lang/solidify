@@ -72,7 +72,9 @@ The backend is built for large inputs: labels live in a hash table that
 doubles as it grows, strings/fixups/branches live in amortized word vectors
 (`std/buf`), and the linker is a single pass that can stream its output to a
 file (`macho_write_file`) instead of holding a second copy of the image.
-`tests/self_stress.sld` emits 120,000 statements and 2,000 functions through
+Emission uses prebuilt templates (one copy plus pokes per statement) and
+packed single-word fixups, which keeps per-statement work to a handful of
+instructions. `tests/self_stress.sld` emits 120,000 statements and 2,000 functions through
 this path; `tools/stress-translate.ps1` runs it with a raised emulator cap
 (the default 5,000,000-instruction cap still applies to the regular suite).
 Memory grows linearly with code size; every structure is amortized O(1) per
