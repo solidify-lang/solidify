@@ -193,7 +193,7 @@ compiler.
 
 | Command | What it checks |
 |---|---|
-| `forge test` | 27 unit tests: lexer, parser, macros, checker, Mach-O, AOT pipeline |
+| `forge test` | 29 unit tests: lexer, parser, macros, checker, Mach-O, AOT pipeline |
 | `tools/test-aot.ps1` | builds every `tests/*.sld`, runs it, expects exit 42 (`self_stress` is built but run only by the stress tool) |
 | `tools/test-db.py` | TCP database: correctness, throughput, flood limit, oversize rejection |
 | `tools/test-tour.ps1` | all 100 `examples/tour` programs return 42 |
@@ -219,6 +219,7 @@ instructions. It lets the full suite run on Windows and Linux; the produced
 - solc's non-IR backend has a 16-slot stack limit. `via_ir` is deliberately
   forbidden (it needs far more RAM), so large emitters are split into small
   helper functions.
-- `f64` parses but SSE lowering is not implemented.
+- `f64` arithmetic (`+ - * /`, comparisons, casts) lowers to SSE. Hex float literals
+  read as `0.0`, and there is no float formatting in the standard library yet.
 - String literals are raw NUL-terminated bytes; there is no length header yet.
 - The native backend targets macOS x86-64. The EVM profile is a later phase.

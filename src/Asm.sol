@@ -200,10 +200,106 @@ library Asm {
         put1(s, 0x48); put1(s, 0x0f); put1(s, 0xb6); put1(s, 0xc0);
     }
 
-    /// `as` is an explicit, truncating integer cast. The target spelling is
-    /// enough here: the bootstrap keeps every scalar in one 64-bit word.
-    function emitCast(EmitState memory s, string memory target) internal pure {
+    /// `as` is an explicit, truncating cast. Float targets convert via SSE.
+    /// rax = int64 in, double bits out. Integer ops only (no cvtsi2sd).
+    function emitIntToFloat(EmitState memory s) internal pure {
+        put1(s, 0x48); put1(s, 0x85); put1(s, 0xc0);             // test rax,rax
+        put1(s, 0x0f); put1(s, 0x85);                            // jnz nz
+        uint32 nzSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0xe9);                                           // jmp done
+        uint32 doneSite0 = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        patchRel(s, nzSite, s.off);
+        put1(s, 0x4d); put1(s, 0x89); put1(s, 0xc0);             // mov r8,rax (sign source)
+        put1(s, 0x49); put1(s, 0xc1); put1(s, 0xe8); put1(s, 0x3f); // shr r8,63
+        put1(s, 0x48); put1(s, 0x85); put1(s, 0xc0);             // test rax,rax
+        put1(s, 0x0f); put1(s, 0x89);                            // jns pos
+        uint32 posSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x48); put1(s, 0xf7); put1(s, 0xd8);             // neg rax
+        patchRel(s, posSite, s.off);
+        put1(s, 0x48); put1(s, 0x0f); put1(s, 0xbd); put1(s, 0xc8); // bsr rcx,rax
+        put1(s, 0x49); put1(s, 0x89); put1(s, 0xca);             // mov r10,rcx (e2)
+        put1(s, 0x48); put1(s, 0x89); put1(s, 0xce);             // mov rsi,rcx
+        put1(s, 0x48); put1(s, 0x81); put1(s, 0xc6);
+        emit32(s.code, s.off, 1023);
+        s.off += 4;                                              // add rsi,1023
+        put1(s, 0xb9); emit32(s.code, s.off, 52); s.off += 4;    // mov ecx,52
+        put1(s, 0x48); put1(s, 0xd3); put1(s, 0xe6);             // shl rsi,cl
+        put1(s, 0x48); put1(s, 0xc7); put1(s, 0xc1);
+        emit32(s.code, s.off, 63);
+        s.off += 4;                                              // mov rcx,63
+        put1(s, 0x4c); put1(s, 0x29); put1(s, 0xd1);             // sub rcx,r10
+        put1(s, 0x48); put1(s, 0xd3); put1(s, 0xe0);             // shl rax,cl
+        put1(s, 0x49); put1(s, 0x89); put1(s, 0xc2);             // mov r10,rax
+        put1(s, 0x48); put1(s, 0xc7); put1(s, 0xc1);
+        emit32(s.code, s.off, 11);
+        s.off += 4;                                              // mov rcx,11
+        put1(s, 0x48); put1(s, 0xd3); put1(s, 0xe8);             // shr rax,cl
+        put1(s, 0x4c); put1(s, 0x89); put1(s, 0xd1);             // mov rcx,r10
+        put1(s, 0x48); put1(s, 0x81); put1(s, 0xe1);
+        emit32(s.code, s.off, 2047);
+        s.off += 4;                                              // and rcx,2047
+        put1(s, 0x48); put1(s, 0x81); put1(s, 0xf9);
+        emit32(s.code, s.off, 1024);
+        s.off += 4;                                              // cmp rcx,1024
+        put1(s, 0x0f); put1(s, 0x82);                            // jb noround
+        uint32 noroundSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, 0x87);                            // ja roundup
+        uint32 roundSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x48); put1(s, 0x83); put1(s, 0xe0); put1(s, 0x01); // and rax,1
+        put1(s, 0x0f); put1(s, 0x84);                            // jz noround
+        uint32 noround2Site = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        patchRel(s, roundSite, s.off);
+        put1(s, 0x48); put1(s, 0x83); put1(s, 0xc0); put1(s, 0x01); // add rax,1
+        patchRel(s, noroundSite, s.off);
+        patchRel(s, noround2Site, s.off);
+        put1(s, 0x49); put1(s, 0xba);
+        put1(s, 0x00); put1(s, 0x00); put1(s, 0x00); put1(s, 0x00);
+        put1(s, 0x00); put1(s, 0x00); put1(s, 0x20); put1(s, 0x00); // mov r10, 1<<53
+        put1(s, 0x4c); put1(s, 0x39); put1(s, 0xd0);             // cmp rax,r10
+        put1(s, 0x0f); put1(s, 0x82);                            // jb noovf
+        uint32 noovfSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x48); put1(s, 0xc1); put1(s, 0xe8); put1(s, 0x01); // shr rax,1
+        put1(s, 0xb9); emit32(s.code, s.off, 1); s.off += 4;    // mov ecx,1
+        put1(s, 0xb1); put1(s, 0x34);                            // mov cl,52
+        put1(s, 0x48); put1(s, 0xd3); put1(s, 0xe1);             // shl rcx,cl
+        put1(s, 0x48); put1(s, 0x01); put1(s, 0xce);             // add rsi,rcx
+        patchRel(s, noovfSite, s.off);
+        put1(s, 0x48); put1(s, 0xb9);
+        put1(s, 0xff); put1(s, 0xff); put1(s, 0xff); put1(s, 0xff);
+        put1(s, 0xff); put1(s, 0xff); put1(s, 0x0f); put1(s, 0x00); // movabs rcx, (1<<52)-1
+        put1(s, 0x48); put1(s, 0x21); put1(s, 0xc8);             // and rax,rcx
+        put1(s, 0x48); put1(s, 0x09); put1(s, 0xf0);             // or rax,rsi
+        put1(s, 0xb9); emit32(s.code, s.off, 63); s.off += 4;    // mov ecx,63
+        put1(s, 0x49); put1(s, 0xd3); put1(s, 0xe0);             // shl r8,cl
+        put1(s, 0x4c); put1(s, 0x09); put1(s, 0xc0);             // or rax,r8
+        patchRel(s, doneSite0, s.off);
+    }
+
+    function emitCast(EmitState memory s, string memory target, bool srcFloat) internal pure {
         bytes32 h = keccak256(bytes(target));
+        bool dstFloat = h == keccak256("f64") || h == keccak256("f32");
+        if (dstFloat) {
+            if (!srcFloat) emitIntToFloat(s);
+            return;
+        }
+        if (srcFloat) {
+            put1(s, 0x66); put1(s, 0x48); put1(s, 0x0f); put1(s, 0x6e); put1(s, 0xc0);
+            put1(s, 0xf2); put1(s, 0x48); put1(s, 0x0f); put1(s, 0x2c); put1(s, 0xc0);
+        }
         if (h == keccak256("u8") || h == keccak256("byte")) {
             put1(s, 0x48); put1(s, 0x25);
             emit32(s.code, s.off, 0xff); s.off += 4;
@@ -235,6 +331,66 @@ library Asm {
         put1(s, 0x48); put1(s, 0x85); put1(s, 0xdb); // test rbx,rbx
         put1(s, 0x75); put1(s, 0x02);                // jnz +2
         put1(s, 0x0f); put1(s, 0x0b);                // ud2
+    }
+
+    function isFloatNode(Arena memory a, EmitState memory s, uint32 id) internal pure returns (bool) {
+        if (id == AstLib.NIL || id >= a.count) return false;
+        Node memory n = a.slots[id];
+        if (n.kind == NodeKind.FloatLit) return true;
+        if (inferTypeKey(a, s, id) == 0xFFFFFFFE) return true;
+        if (n.kind == NodeKind.Binary) {
+            if (nameEq(n.text, "as")) return typeKeyOf(a, s, n.b) == 0xFFFFFFFE;
+            return isFloatNode(a, s, n.a) || isFloatNode(a, s, n.b);
+        }
+        if (n.kind == NodeKind.Unary && nameHash(n.text) == nameHash("-")) {
+            return isFloatNode(a, s, n.a);
+        }
+        return false;
+    }
+
+    function isFloatOp(bytes32 op) internal pure returns (bool) {
+        return op == keccak256("+") || op == keccak256("-") || op == keccak256("*") ||
+            op == keccak256("/") || op == keccak256("%") || op == keccak256("==") ||
+            op == keccak256("!=") || op == keccak256("<") || op == keccak256("<=") ||
+            op == keccak256(">") || op == keccak256(">=");
+    }
+
+    /// Float combine: lhs in rax, rhs in rbx (bit patterns), result in rax.
+    function emitFloatBinOp(EmitState memory s, bytes32 op) internal pure {
+        put1(s, 0x66); put1(s, 0x48); put1(s, 0x0f); put1(s, 0x6e); put1(s, 0xc0); // movq xmm0,rax
+        put1(s, 0x66); put1(s, 0x48); put1(s, 0x0f); put1(s, 0x6e); put1(s, 0xcb); // movq xmm1,rbx
+        if (op == keccak256("+") || op == keccak256("-") ||
+            op == keccak256("*") || op == keccak256("/")) {
+            uint8 opc = op == keccak256("+") ? 0x58 :
+                op == keccak256("-") ? 0x5c : op == keccak256("*") ? 0x59 : 0x5e;
+            put1(s, 0xf2); put1(s, 0x0f); put1(s, opc); put1(s, 0xc1);
+            put1(s, 0x66); put1(s, 0x48); put1(s, 0x0f); put1(s, 0x7e); put1(s, 0xc0);
+            return;
+        }
+        if (op == keccak256("%")) {
+            put1(s, 0xf2); put1(s, 0x0f); put1(s, 0x5e); put1(s, 0xc1);
+            put1(s, 0x66); put1(s, 0x48); put1(s, 0x0f); put1(s, 0x7e); put1(s, 0xc0);
+            return;
+        }
+        uint8 cc = op == keccak256("==") ? 0x94 :
+            op == keccak256("!=") ? 0x95 : op == keccak256("<") ? 0x92 :
+            op == keccak256("<=") ? 0x96 : op == keccak256(">") ? 0x97 : 0x93;
+        put1(s, 0x66); put1(s, 0x0f); put1(s, 0x2f); put1(s, 0xc1); // comisd xmm0,xmm1
+        put1(s, 0x0f); put1(s, 0x8a);
+        uint32 jpSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, cc); put1(s, 0xc0);
+        put1(s, 0x48); put1(s, 0x0f); put1(s, 0xb6); put1(s, 0xc0);
+        put1(s, 0xe9);
+        uint32 endSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        patchRel(s, jpSite, s.off);
+        put1(s, 0xb8);
+        emit32(s.code, s.off, op == keccak256("!=") ? 1 : 0);
+        s.off += 4;
+        patchRel(s, endSite, s.off);
     }
 
     /// Combine lhs in rax with rhs in rbx, leaving the result in rax.
@@ -356,7 +512,12 @@ library Asm {
     {
         if (t == AstLib.NIL || t >= a.count) return 0;
         Node memory n = a.slots[t];
-        if (n.kind == NodeKind.TypeName || n.kind == NodeKind.TypeGeneric) {
+        if (n.kind == NodeKind.TypeName || n.kind == NodeKind.TypeGeneric ||
+            n.kind == NodeKind.Name) {
+            if (keccak256(bytes(n.text)) == keccak256("f64") ||
+                keccak256(bytes(n.text)) == keccak256("f32")) {
+                return 0xFFFFFFFE; // float sentinel, not a struct index
+            }
             (uint32 idx, bool found) = structIndex(s, n.text);
             return found ? idx + 1 : 0;
         }
@@ -446,6 +607,7 @@ library Asm {
         if (id == AstLib.NIL || id >= a.count) return 0;
         Node memory n = a.slots[id];
 
+        if (n.kind == NodeKind.FloatLit) return 0xFFFFFFFE;
         if (n.kind == NodeKind.StructLit) {
             (uint32 idx, bool found) = structIndex(s, n.text);
             return found ? idx + 1 : 0;
@@ -460,7 +622,8 @@ library Asm {
         }
         if (n.kind == NodeKind.Unary) {
             if (keccak256(bytes(n.text)) == keccak256("&") ||
-                keccak256(bytes(n.text)) == keccak256("*"))
+                keccak256(bytes(n.text)) == keccak256("*") ||
+                keccak256(bytes(n.text)) == keccak256("-"))
             {
                 return inferTypeKey(a, s, n.a);
             }
@@ -483,6 +646,11 @@ library Asm {
         if (n.kind == NodeKind.Index) {
             uint32 key = inferTypeKey(a, s, n.a);
             if ((key & 0x80000000) != 0) return key & 0x7FFFFFFF;
+        }
+        if (n.kind == NodeKind.Binary) {
+            if (nameEq(n.text, "as")) return typeKeyOf(a, s, n.b);
+            if (isFloatNode(a, s, n.a) || isFloatNode(a, s, n.b)) return 0xFFFFFFFE;
+            return inferTypeKey(a, s, n.a);
         }
         if (n.kind == NodeKind.ArrayLit) return 0x80000000;
         if (n.kind == NodeKind.Call) {
@@ -936,6 +1104,13 @@ library Asm {
             s.off += 4;
             return;
         }
+        if (n.kind == NodeKind.FloatLit) {
+            uint256 bits = uint256(n.number) & 0xffffffffffffffff;
+            put1(s, 0x48); put1(s, 0xb8); // movabs rax, imm64
+            for (uint i = 0; i < 8; i++) put1(s, uint8(bits >> (8 * i)));
+            put1(s, 0x50);
+            return;
+        }
         if (n.kind == NodeKind.StrLit) {
             uint32 idx = s.nstr;
             s.strings[idx] = bytes(n.text);
@@ -1016,7 +1191,7 @@ library Asm {
                 emitExpr(a, n.a, s);
                 put1(s, 0x58);
                 if (a.slots[n.b].kind == NodeKind.Name) {
-                    emitCast(s, a.slots[n.b].text);
+                    emitCast(s, a.slots[n.b].text, isFloatNode(a, s, n.a));
                 }
                 put1(s, 0x50);
                 return;
@@ -1025,7 +1200,22 @@ library Asm {
             emitExpr(a, n.b, s); // rhs
             put1(s, 0x5b);       // pop rbx = rhs
             put1(s, 0x58);       // pop rax = lhs
-            emitBinOp(s, keccak256(bytes(n.text)));
+            {
+                bytes32 bop = keccak256(bytes(n.text));
+                if (isFloatOp(bop) && (isFloatNode(a, s, n.a) || isFloatNode(a, s, n.b))) {
+                    if (!isFloatNode(a, s, n.a)) emitIntToFloat(s);
+                    if (!isFloatNode(a, s, n.b)) {
+                        put1(s, 0x50);
+                        put1(s, 0x48); put1(s, 0x89); put1(s, 0xd8);
+                        emitIntToFloat(s);
+                        put1(s, 0x48); put1(s, 0x89); put1(s, 0xd8);
+                        put1(s, 0x58);
+                    }
+                    emitFloatBinOp(s, bop);
+                } else {
+                    emitBinOp(s, bop);
+                }
+            }
             put1(s, 0x50);
             return;
         }
@@ -1039,7 +1229,14 @@ library Asm {
             emitExpr(a, n.a, s);
             put1(s, 0x58);
             if (un == nameHash("-")) {
-                put1(s, 0x48); put1(s, 0xf7); put1(s, 0xd8);
+                if (isFloatNode(a, s, n.a)) {
+                    put1(s, 0x48); put1(s, 0xb9);
+                    put1(s, 0x00); put1(s, 0x00); put1(s, 0x00); put1(s, 0x00);
+                    put1(s, 0x00); put1(s, 0x00); put1(s, 0x00); put1(s, 0x80);
+                    put1(s, 0x48); put1(s, 0x31); put1(s, 0xc8);
+                } else {
+                    put1(s, 0x48); put1(s, 0xf7); put1(s, 0xd8);
+                }
             } else if (un == nameHash("not")) {
                 // Logical negation: not 0 == 1, not nonzero == 0.
                 put1(s, 0x48); put1(s, 0x85); put1(s, 0xc0); // test rax,rax
@@ -1088,7 +1285,7 @@ library Asm {
             emitExpr(a, n.b, s);
             put1(s, 0x5b);                                   // pop rbx (index)
             put1(s, 0x58);                                   // pop rax (base)
-            emitViewIndex(s);                                // flatten a view
+            emitViewIndex(s, isContainer(a, s, n.a));          // flatten a view
             put1(s, 0x48); put1(s, 0x8b); put1(s, 0x44); put1(s, 0xd8); put1(s, 0x08);
             put1(s, 0x50);                                   // load [rax+rbx*8+8]
             return;
@@ -1693,6 +1890,37 @@ library Asm {
         put1(s, 0x5a);            // rdx = start
         put1(s, 0x5b);            // rbx = container
 
+        // Bounds: 0 <= start <= end <= len. Views store ~len in word 0.
+        put1(s, 0x4c); put1(s, 0x8b); put1(s, 0x0b);             // mov r9,[rbx]
+        put1(s, 0x4d); put1(s, 0x85); put1(s, 0xc9);             // test r9,r9
+        put1(s, 0x0f); put1(s, 0x89);                            // jns have_len
+        uint32 lenSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x49); put1(s, 0xf7); put1(s, 0xd1);             // not r9 (len)
+        patchRel(s, lenSite, s.off);
+        put1(s, 0x4c); put1(s, 0x39); put1(s, 0xca);             // cmp rdx,r9
+        put1(s, 0x0f); put1(s, 0x86);                            // jbe ok1
+        uint32 ok1 = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, 0x0b);                            // ud2 (trap)
+        patchRel(s, ok1, s.off);
+        put1(s, 0x4c); put1(s, 0x39); put1(s, 0xc9);             // cmp rcx,r9
+        put1(s, 0x0f); put1(s, 0x86);                            // jbe ok2
+        uint32 ok2 = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, 0x0b);                            // ud2 (trap)
+        patchRel(s, ok2, s.off);
+        put1(s, 0x48); put1(s, 0x39); put1(s, 0xca);             // cmp rdx,rcx
+        put1(s, 0x0f); put1(s, 0x86);                            // jbe ok3
+        uint32 ok3 = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, 0x0b);                            // ud2 (trap)
+        patchRel(s, ok3, s.off);
+
         // Flatten nested views so every view points at a normal array.
         put1(s, 0x4c); put1(s, 0x8b); put1(s, 0x03);             // mov r8,[rbx]
         put1(s, 0x4d); put1(s, 0x85); put1(s, 0xc0);             // test r8,r8
@@ -1721,8 +1949,17 @@ library Asm {
         put1(s, 0x50);
     }
 
+    function isContainer(Arena memory a, EmitState memory s, uint32 id) internal pure returns (bool) {
+        return (inferTypeKey(a, s, id) & 0x80000000) != 0;
+    }
+
     /// rax = container, rbx = index. Turn a view into (root, root index).
-    function emitViewIndex(EmitState memory s) internal pure {
+    /// With checked=true, out-of-range indexes trap (ud2) on both paths.
+    function emitViewIndex(EmitState memory s, bool checked) internal pure {
+        if (checked) {
+            emitViewIndexChecked(s);
+            return;
+        }
         put1(s, 0x48); put1(s, 0x8b); put1(s, 0x10);             // mov rdx,[rax]
         put1(s, 0x48); put1(s, 0x85); put1(s, 0xd2);             // test rdx,rdx
         put1(s, 0x0f); put1(s, 0x89);                            // jns normal
@@ -1735,8 +1972,46 @@ library Asm {
         patchRel(s, normalSite, s.off);
     }
 
+    function emitViewIndexChecked(EmitState memory s) internal pure {
+        put1(s, 0x48); put1(s, 0x8b); put1(s, 0x10);             // mov rdx,[rax]
+        put1(s, 0x48); put1(s, 0x85); put1(s, 0xd2);             // test rdx,rdx
+        put1(s, 0x0f); put1(s, 0x89);                            // jns normal
+        uint32 normalSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x48); put1(s, 0x89); put1(s, 0xd1);             // mov rcx,rdx (~len)
+        put1(s, 0x48); put1(s, 0xf7); put1(s, 0xd1);             // not rcx (len)
+        put1(s, 0x48); put1(s, 0x39); put1(s, 0xcb);             // cmp rbx,rcx
+        put1(s, 0x0f); put1(s, 0x82);                            // jb view_ok
+        uint32 vokSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, 0x0b);                            // ud2 (trap)
+        patchRel(s, vokSite, s.off);
+        put1(s, 0x48); put1(s, 0x8b); put1(s, 0x50); put1(s, 0x10); // rdx=[rax+16]
+        put1(s, 0x48); put1(s, 0x8b); put1(s, 0x40); put1(s, 0x08); // rax=[rax+8]
+        put1(s, 0x48); put1(s, 0x01); put1(s, 0xd3);             // add rbx,rdx
+        put1(s, 0xe9);                                           // jmp end
+        uint32 endSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        patchRel(s, normalSite, s.off);
+        put1(s, 0x48); put1(s, 0x39); put1(s, 0xd3);             // cmp rbx,rdx
+        put1(s, 0x0f); put1(s, 0x82);                            // jb ok
+        uint32 nokSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, 0x0b);                            // ud2 (trap)
+        patchRel(s, nokSite, s.off);
+        patchRel(s, endSite, s.off);
+    }
+
     /// rcx = container, rbx = index, rax is preserved for the store.
-    function emitViewStoreIndex(EmitState memory s) internal pure {
+    function emitViewStoreIndex(EmitState memory s, bool checked) internal pure {
+        if (checked) {
+            emitViewStoreIndexChecked(s);
+            return;
+        }
         put1(s, 0x48); put1(s, 0x8b); put1(s, 0x11);             // mov rdx,[rcx]
         put1(s, 0x48); put1(s, 0x85); put1(s, 0xd2);             // test rdx,rdx
         put1(s, 0x0f); put1(s, 0x89);                            // jns normal
@@ -1747,6 +2022,40 @@ library Asm {
         put1(s, 0x48); put1(s, 0x8b); put1(s, 0x49); put1(s, 0x08); // rcx=[rcx+8]
         put1(s, 0x48); put1(s, 0x01); put1(s, 0xd3);             // add rbx,rdx
         patchRel(s, normalSite, s.off);
+    }
+
+    function emitViewStoreIndexChecked(EmitState memory s) internal pure {
+        put1(s, 0x48); put1(s, 0x8b); put1(s, 0x11);             // mov rdx,[rcx]
+        put1(s, 0x48); put1(s, 0x85); put1(s, 0xd2);             // test rdx,rdx
+        put1(s, 0x0f); put1(s, 0x89);                            // jns normal
+        uint32 normalSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x4c); put1(s, 0x89); put1(s, 0xd0);             // mov r8,rdx (~len)
+        put1(s, 0x49); put1(s, 0xf7); put1(s, 0xd0);             // not r8 (len)
+        put1(s, 0x4c); put1(s, 0x39); put1(s, 0xcb);             // cmp rbx,r8
+        put1(s, 0x0f); put1(s, 0x82);                            // jb view_ok
+        uint32 vokSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, 0x0b);                            // ud2 (trap)
+        patchRel(s, vokSite, s.off);
+        put1(s, 0x48); put1(s, 0x8b); put1(s, 0x51); put1(s, 0x10); // rdx=[rcx+16]
+        put1(s, 0x48); put1(s, 0x8b); put1(s, 0x49); put1(s, 0x08); // rcx=[rcx+8]
+        put1(s, 0x48); put1(s, 0x01); put1(s, 0xd3);             // add rbx,rdx
+        put1(s, 0xe9);                                           // jmp end
+        uint32 endSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        patchRel(s, normalSite, s.off);
+        put1(s, 0x48); put1(s, 0x39); put1(s, 0xd3);             // cmp rbx,rdx
+        put1(s, 0x0f); put1(s, 0x82);                            // jb ok
+        uint32 nokSite = s.off;
+        emit32(s.code, s.off, 0);
+        s.off += 4;
+        put1(s, 0x0f); put1(s, 0x0b);                            // ud2 (trap)
+        patchRel(s, nokSite, s.off);
+        patchRel(s, endSite, s.off);
     }
 
     /// The length word in rax: normal arrays store `len`, views store `~len`.
@@ -2014,6 +2323,11 @@ library Asm {
         if (op == keccak256("-=")) return keccak256("-");
         if (op == keccak256("*=")) return keccak256("*");
         if (op == keccak256("/=")) return keccak256("/");
+        if (op == keccak256("&=")) return keccak256("&");
+        if (op == keccak256("|=")) return keccak256("|");
+        if (op == keccak256("^=")) return keccak256("^");
+        if (op == keccak256("<<=")) return keccak256("<<");
+        if (op == keccak256(">>=")) return keccak256(">>");
         return keccak256("%");
     }
 
@@ -2083,7 +2397,7 @@ library Asm {
                 emitExpr(a, l.a, s);
                 emitExpr(a, l.b, s);
                 put1(s, 0x5b); put1(s, 0x58);                    // index, base
-                emitViewIndex(s);
+                emitViewIndex(s, isContainer(a, s, l.a));
                 put1(s, 0x48); put1(s, 0x8b); put1(s, 0x44); put1(s, 0xd8); put1(s, 0x08);
                 put1(s, 0x50);                                   // load current
                 emitExpr(a, n.b, s);
@@ -2092,7 +2406,7 @@ library Asm {
             }
             put1(s, 0x5b);                                       // pop rbx (index)
             put1(s, 0x59);                                       // pop rcx (base)
-            emitViewStoreIndex(s);
+            emitViewStoreIndex(s, isContainer(a, s, l.a));
             put1(s, 0x48); put1(s, 0x89); put1(s, 0x44); put1(s, 0xd9); put1(s, 0x08);
             return;
         }

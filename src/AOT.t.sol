@@ -261,6 +261,21 @@ contract AOTTest {
         require(r.macho.length == 0, "no executable for runaway macros");
     }
 
+    function testCheckerCatchesDivZero() public view {
+        expectDiag(bytes(
+            "export func main() -> int { return 1 / 0; }"
+        ));
+    }
+
+    function testFloatProgramBuilds() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "export func main() -> int {"
+            " let x = 1.5; if x + 2.25 == 3.75 { return 42; } return 0; }"
+        ));
+        require(r.diagnostics == 0, "float program passes");
+        require(r.macho.length > 0, "built executable");
+    }
+
     function testCheckerMethodArity() public view {
         SolidifyAOT.Result memory ok = aot.build(bytes(
             "type P = { x: int };"

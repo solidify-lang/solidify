@@ -139,6 +139,9 @@ if view.len == 2 { ... }   # reads through the view
 
 Nested views flatten to the root. Writes always reach the original array.
 `$push(view, value)` returns a fresh normal array with one more element.
+Indexing and slicing are bounds-checked: an out-of-range index or slice bound
+traps instead of reading neighboring memory. (Raw pointers from `$alloc`
+carry no length, so indexing those stays unchecked, as before.)
 
 ---
 
@@ -595,8 +598,10 @@ syscalls.
 
 These are the honest edges of the bootstrap:
 
-- Floats are parsed and can be stored as words, but SSE arithmetic is not
-  implemented yet.
+- Floats are binary64 values stored as one word. `+`, `-`, `*`, `/`, comparisons, unary `-`,
+  and casts to/from integers are lowered to SSE; a mixed int/float operation converts the
+  integer side. Hex float literals (`0x1.8p+2`) are not converted (they read as `0.0`), and
+  the standard library has no float formatting yet.
 - `?T`, tuples, `any Interface`, and some type spellings are parsed but not
   fully lowered.
 - Optionals use `0` as `none`, so `Some(0)` is not representable.

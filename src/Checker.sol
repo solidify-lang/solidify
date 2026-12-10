@@ -224,6 +224,7 @@ library SolidifyChecker {
         if (id == AstLib.NIL || id >= s.arena.count) return (0, "");
         Node memory n = s.arena.slots[id];
         if (n.kind == NodeKind.TypeName) return (nameCat(n.text), n.text);
+        if (n.kind == NodeKind.Name) return (nameCat(n.text), n.text);
         if (n.kind == NodeKind.TypePtr) return (5, tyOf(s, n.a));
         if (n.kind == NodeKind.TypeSlice) {
             (uint8 c, string memory t) = catOf(s, n.a);
@@ -319,7 +320,7 @@ library SolidifyChecker {
 
     // Numbers and bools share a word; treat them as one family here.
     function fam(uint8 c) internal pure returns (uint8) {
-        return c == 2 ? 1 : c;
+        return (c == 2 || c == 7) ? 1 : c;
     }
 
     function mismatch(uint8 a, uint8 b) internal pure returns (bool) {
@@ -548,6 +549,11 @@ library SolidifyChecker {
         }
         (uint8 lc, ) = walkExpr(s, n.a);
         (uint8 rc, ) = walkExpr(s, n.b);
+        if ((eqStr(n.text, "/") || eqStr(n.text, "%")) &&
+            s.arena.slots[n.b].kind == NodeKind.IntLit &&
+            s.arena.slots[n.b].number == 0) {
+            diag(s, id, "division by zero");
+        }
         bool arith = eqStr(n.text, "+") || eqStr(n.text, "-") || eqStr(n.text, "*") ||
             eqStr(n.text, "/") || eqStr(n.text, "%");
         bool mul = eqStr(n.text, "*") || eqStr(n.text, "/") || eqStr(n.text, "%");

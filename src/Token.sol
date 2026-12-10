@@ -12,6 +12,7 @@ enum Tok {
     Eq, EqEq, Ne, Lt, Le, Gt, Ge,
     AndAnd, OrOr,
     PlusEq, MinusEq, StarEq, SlashEq, PercentEq,
+    AmpEq, PipeEq, CaretEq, ShlEq, ShrEq,
     Arrow, MatchArrow, Range, BangBang, Elvis, Dollar,
 
     KwFunc, KwLet, KwMut, KwConst, KwStatic, KwType, KwInterface, KwImpl,

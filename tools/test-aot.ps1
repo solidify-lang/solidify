@@ -68,6 +68,8 @@ $expect = @{
     word_mem      = 42
     self_translate = 42
     kv            = 42
+    float         = 42
+    bounds_ok     = 42
 }
 
 $files = Get-ChildItem (Join-Path $root 'tests') -Filter '*.sld' | Sort-Object Name

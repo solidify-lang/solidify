@@ -533,7 +533,9 @@ library SolidifyParser {
         uint32 lhs = expr(p);
         Tok k = cur(p).kind;
         if (k == Tok.Eq || k == Tok.PlusEq || k == Tok.MinusEq ||
-            k == Tok.StarEq || k == Tok.SlashEq || k == Tok.PercentEq)
+            k == Tok.StarEq || k == Tok.SlashEq || k == Tok.PercentEq ||
+            k == Tok.AmpEq || k == Tok.PipeEq || k == Tok.CaretEq ||
+            k == Tok.ShlEq || k == Tok.ShrEq)
         {
             eat(p, k);
             uint32 id = node(p, NodeKind.AssignStmt, spell(k), origin);
@@ -591,6 +593,11 @@ library SolidifyParser {
         if (k == Tok.StarEq) return "*=";
         if (k == Tok.SlashEq) return "/=";
         if (k == Tok.PercentEq) return "%=";
+        if (k == Tok.AmpEq) return "&=";
+        if (k == Tok.PipeEq) return "|=";
+        if (k == Tok.CaretEq) return "^=";
+        if (k == Tok.ShlEq) return "<<=";
+        if (k == Tok.ShrEq) return ">>=";
         return "?";
     }
 
@@ -761,6 +768,8 @@ library SolidifyParser {
             uint32 id = node(p, k, t.kind == Tok.StrLit ? unquote(t.text) : t.text, t);
             if (k == NodeKind.IntLit || k == NodeKind.CharLit) {
                 p.arena.slots[id].number = literalNumber(t.text);
+            } else if (k == NodeKind.FloatLit) {
+                p.arena.slots[id].number = int256(floatBits(t.text));
             }
             return id;
         }
@@ -953,6 +962,124 @@ library SolidifyParser {
             }
         }
         return acc;
+    }
+
+    function bitlen256(uint256 v) internal pure returns (uint256) {
+        uint256 n = 0;
+        while (v > 0) {
+            n++;
+            v >>= 1;
+        }
+        return n;
+    }
+
+    // IEEE-754 binary64 bits for a decimal literal. Saturates to 0/inf outside range.
+    function floatBits(string memory s) internal pure returns (uint256) {
+        bytes memory b = bytes(s);
+        uint256 digits = 0;
+        int256 e10 = 0;
+        bool frac = false;
+        bool started = false;
+        uint32 sig = 0;
+        for (uint i = 0; i < b.length; i++) {
+            uint8 c = uint8(b[i]);
+            if (c == 46) { frac = true; continue; }
+            if (c == 101 || c == 69) {
+                i++;
+                bool neg = false;
+                if (i < b.length && uint8(b[i]) == 45) { neg = true; i++; }
+                else if (i < b.length && uint8(b[i]) == 43) { i++; }
+                uint256 e = 0;
+                for (; i < b.length; i++) {
+                    uint8 d = uint8(b[i]);
+                    if (d < 48 || d > 57) break;
+                    e = e * 10 + (d - 48);
+                }
+                e10 += neg ? -int256(e) : int256(e);
+                break;
+            }
+            if (c == 95) continue;
+            if (c < 48 || c > 57) break;
+            uint256 d = c - 48;
+            if (!started && d == 0) { if (frac) e10 -= 1; continue; }
+            started = true;
+            if (sig < 19) {
+                digits = digits * 10 + d;
+                sig++;
+                if (frac) e10 -= 1;
+            } else if (!frac) {
+                e10 += 1;
+            }
+        }
+        if (digits == 0) return 0;
+        if (e10 > 308) return 0x7FF0000000000000;
+        if (e10 < -330) return 0;
+        uint256 num = digits;
+        uint256 den = 1;
+        while (e10 > 38) { num *= 10; e10 -= 1; }
+        while (e10 < -38) { den *= 10; e10 += 1; }
+        if (e10 >= 0) { for (int256 k = 0; k < e10; k++) num *= 10; }
+        else { for (int256 k = 0; k < -e10; k++) den *= 10; }
+        return rationalToBits(num, den);
+    }
+
+    function rationalToBits(uint256 num, uint256 den) internal pure returns (uint256) {
+        if (num == 0) return 0;
+        uint256 qint = num / den;
+        uint256 rem = num % den;
+        uint256 mant = 0;
+        uint32 sigbits = 0;
+        int256 e2 = 0;
+        bool seen = false;
+        bool sticky = false;
+        if (qint > 0) {
+            int256 pos = int256(bitlen256(qint)) - 1;
+            while (pos >= 0) {
+                uint256 bit = (qint >> uint256(pos)) & 1;
+                if (!seen) { seen = true; e2 = pos; }
+                if (sigbits < 54) { mant = (mant << 1) | bit; sigbits++; }
+                else if (bit == 1) sticky = true;
+                pos--;
+            }
+        }
+        int256 fpos = -1;
+        while (sigbits < 54 && rem > 0) {
+            rem *= 2;
+            uint256 bit = rem >= den ? 1 : 0;
+            if (bit == 1) rem -= den;
+            if (!seen) {
+                if (bit == 0) { e2 = fpos; fpos--; continue; }
+                seen = true;
+                e2 = fpos;
+            }
+            mant = (mant << 1) | bit;
+            sigbits++;
+            fpos--;
+        }
+        if (!seen) return 0;
+        if (rem > 0) sticky = true;
+        if (sigbits < 54) {
+            mant <<= (54 - sigbits);
+            sigbits = 54;
+        }
+        uint256 guard = mant & 1;
+        mant >>= 1;
+        if (guard == 1 && (sticky || (mant & 1) == 1)) mant += 1;
+        if (mant >= (uint256(1) << 53)) { mant >>= 1; e2 += 1; }
+        if (e2 > 1023) return 0x7FF0000000000000;
+        if (e2 >= -1022) {
+            uint256 expBits = uint256(e2 + 1023);
+            return (expBits << 52) | (mant & ((uint256(1) << 52) - 1));
+        }
+        uint256 shift = uint256(-1022 - e2);
+        if (shift >= 54) return 0;
+        uint256 m = mant >> shift;
+        bool g = ((mant >> (shift - 1)) & 1) == 1;
+        uint256 maskBelow = (uint256(1) << (shift - 1)) - 1;
+        bool st = sticky || (mant & maskBelow) != 0;
+        if (g && (st || (m & 1) == 1)) m += 1;
+        if (m >= (uint256(1) << 52)) return uint256(1) << 52;
+        return m;
     }
 
     function unquote(string memory s) internal pure returns (string memory) {

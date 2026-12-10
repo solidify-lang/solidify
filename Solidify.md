@@ -2,7 +2,7 @@
 
 *A small language for people who want to know what the machine is doing.*
 
-Spec v0.6 — this is the whole language, in one file.
+Spec v0.7 — this is the whole language, in one file.
 
 > v0.1 wore somebody else's clothes. This version has its own syntax: `func` instead of `fn`,
 > `let mut` instead of `var`, `$`-prefixed intrinsics, `!!` for error unions, and `after`
@@ -24,6 +24,12 @@ Spec v0.6 — this is the whole language, in one file.
 > least the requested size. It also adds socket intrinsics (`$socket`, `$bind`, `$listen`,
 > `$accept`, `$fcntl`, `$select`, `$gettimeofday`) — enough to write `db/server.sld`, a TCP
 > key-value store with rate limits and flood caps, in the language itself.
+>
+> v0.7 fills in the remaining everyday gaps: the full set of compound assignments
+> (`&=`, `|=`, `^=`, `<<=`, `>>=`), binary64 floats that actually compute (literals,
+> `+ - * /`, comparisons, unary `-`, and casts to/from integers, lowered to SSE), and
+> bounds-checked array and slice indexing that traps instead of reading neighboring
+> memory. The checker also gained a literal division-by-zero diagnostic.
 
 ---
 
@@ -148,7 +154,7 @@ and widening one error set into a larger one.
 
 - `x as U` — truncating numeric conversion in the bootstrap: narrowing masks or sign-extends,
   widening preserves the value. It never range-checks; write an explicit test when the range
-  matters.
+  matters. Casting to or from `f64` converts numerically instead of reinterpreting bits.
 - `$bitcast(U, x)` — reinterpret bits; sizes must match.
 - `$intcast(x)`, `$floatcast(x)`, `$ptrcast(p)` — documented special cases, all explicit.
 

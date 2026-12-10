@@ -22,6 +22,10 @@ library SolidifyLexer {
         return c.i + 1 < c.src.length ? uint8(c.src[c.i + 1]) : 0;
     }
 
+    function peek3(Cursor memory c) internal pure returns (uint8) {
+        return c.i + 2 < c.src.length ? uint8(c.src[c.i + 2]) : 0;
+    }
+
     function advance(Cursor memory c) internal pure returns (uint8 v) {
         v = uint8(c.src[c.i++]);
         if (v == 10) {
@@ -255,6 +259,9 @@ library SolidifyLexer {
         if (a == 42 && b == 61) return Tok.StarEq;     // *=
         if (a == 47 && b == 61) return Tok.SlashEq;    // /=
         if (a == 37 && b == 61) return Tok.PercentEq;  // %=
+        if (a == 38 && b == 61) return Tok.AmpEq;      // &=
+        if (a == 124 && b == 61) return Tok.PipeEq;    // |=
+        if (a == 94 && b == 61) return Tok.CaretEq;    // ^=
         return Tok.Invalid;
     }
 
@@ -337,7 +344,16 @@ library SolidifyLexer {
                 continue;
             }
 
-            Tok pair = twoByte(c);
+            Tok pair = (a == 60 && b == 60 && peek3(c) == 61) ? Tok.ShlEq :
+                (a == 62 && b == 62 && peek3(c) == 61) ? Tok.ShrEq : Tok.Invalid;
+            if (pair == Tok.ShlEq || pair == Tok.ShrEq) {
+                advance(c);
+                advance(c);
+                advance(c);
+                n = push(out, n, pair, c, start);
+                continue;
+            }
+            pair = twoByte(c);
             if (pair != Tok.Invalid) {
                 advance(c);
                 advance(c);
