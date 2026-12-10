@@ -2,8 +2,9 @@
 
 Every program here is self-checking: `main` returns 42 when its assertions hold,
 or a small diagnostic value when one fails. The build produces a real Mach-O
-x86-64 executable; `tools/run-macho.py` runs it under emulation on non-macOS
-hosts.
+x86-64 executable, and the compiler checks the program first — undefined names,
+bad calls, and type mismatches are reported before anything runs.
+`tools/run-macho.py` runs the output under emulation on non-macOS hosts.
 
 ## Showcase programs
 

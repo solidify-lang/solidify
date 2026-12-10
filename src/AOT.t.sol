@@ -161,4 +161,69 @@ contract AOTTest {
         require(r.diagnostics > 0, "unknown hole reported");
         require(r.macho.length == 0, "no executable on macro error");
     }
+
+    function expectDiag(bytes memory src) internal view {
+        SolidifyAOT.Result memory r = aot.build(src);
+        require(r.diagnostics > 0, "checker reports problems");
+        require(r.macho.length == 0, "no executable when checking fails");
+    }
+
+    function testCheckerCatchesUndefinedName() public view {
+        expectDiag(bytes(
+            "export func main() -> int { return missing; }"
+        ));
+    }
+
+    function testCheckerCatchesUnknownCall() public view {
+        expectDiag(bytes(
+            "export func main() -> int { return nope(1); }"
+        ));
+    }
+
+    function testCheckerCatchesWrongArity() public view {
+        expectDiag(bytes(
+            "func add(a: int, b: int) -> int { return a + b; }"
+            "export func main() -> int { return add(1); }"
+        ));
+    }
+
+    function testCheckerCatchesImmutableAssign() public view {
+        expectDiag(bytes(
+            "export func main() -> int { let x = 1; x = 2; return x; }"
+        ));
+    }
+
+    function testCheckerCatchesBreakOutsideLoop() public view {
+        expectDiag(bytes(
+            "export func main() -> int { break; return 0; }"
+        ));
+    }
+
+    function testCheckerCatchesTypeMismatch() public view {
+        expectDiag(bytes(
+            "export func main() -> int { let s: int = \"text\"; return s; }"
+        ));
+    }
+
+    function testCheckerCatchesBadReturn() public view {
+        expectDiag(bytes(
+            "func f() -> int { return \"text\"; }"
+            "export func main() -> int { return f(); }"
+        ));
+    }
+
+    function testCheckerAcceptsGoodProgram() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "static base: int = 40;"
+            "func add(a: int, b: int) -> int { return a + b; }"
+            "export func main() -> int {"
+            " let mut t = base;"
+            " for i, v in [1, 2] { t += i + v; }"
+            " do { t += 1; } while t < 44;"
+            " return add(t, $peek8(\"x\"));"
+            "}"
+        ));
+        require(r.diagnostics == 0, "good program passes");
+        require(r.macho.length > 0, "built executable");
+    }
 }

@@ -6,6 +6,7 @@ import "./Lexer.sol";
 import "./Ast.sol";
 import "./Parser.sol";
 import "./Macro.sol";
+import "./Checker.sol";
 import "./Asm.sol";
 import "./Link.sol";
 
@@ -119,6 +120,17 @@ contract SolidifyAOT {
                 codeBytes: 0,
                 diagnostics: uint32(macroProblems.length),
                 errors: macroProblems
+            });
+        }
+
+        string[] memory checkProblems = SolidifyChecker.check(ast, root);
+        if (checkProblems.length > 0) {
+            return Result({
+                macho: new bytes(0),
+                nodes: ast.count,
+                codeBytes: 0,
+                diagnostics: uint32(checkProblems.length),
+                errors: checkProblems
             });
         }
 

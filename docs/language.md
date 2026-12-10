@@ -1,16 +1,16 @@
 # The Solidify language
 
-This is the practical guide to Solidify as it is implemented today. The full
-specification, including design rationale and the bootstrap ABI, is
+This guide describes the language you can actually run today. For the longer
+story — why it's built this way, and where it's headed — see
 [Solidify.md](../Solidify.md).
 
-Solidify is a systems language with a deliberately plain surface: every scalar
-is one 64-bit word, memory is allocated explicitly, and the compiler is built
-from scratch. It is no longer a single-file language: `use` imports source
-modules, and a small standard library ships with the compiler.
+The short version: every scalar is one 64-bit word, you allocate memory
+yourself, and the compiler is written from scratch. Programs can now be
+split across files with `use`, and a small standard library ships alongside
+the compiler.
 
-The language is still growing. Features that are parsed but not lowered are
-listed in [Limits](#limits) rather than presented as finished.
+Solidify is still growing, so things that parse but don't work yet live in
+[Limits](#limits), not in the main text.
 
 ## Contents
 
@@ -594,8 +594,12 @@ These are the honest edges of the bootstrap:
   fully lowered.
 - Optionals use `0` as `none`, so `Some(0)` is not representable.
 - Generics are erased, not monomorphized per instantiation.
-- There is no type checker, borrow checker, closures, inheritance, operator
-  overloading, or destructor pass.
+- The compiler checks your program before it assembles it. It catches
+  undefined names and calls, wrong argument counts, assignment to an
+  immutable `let`, `break` outside a loop, and plain type mismatches — a
+  string where an `int` belongs, that sort of thing. There is still no
+  borrow checker, no closures, no inheritance, no operator overloading, and
+  no destructor pass.
 - Modules are textual includes; there are no namespaces and no visibility
   enforcement.
 - `via_ir` stays off: the bootstrap must fit in the non-IR solc backend and the
@@ -612,5 +616,5 @@ experimental.
 1. Read `examples/hello_world.sld` for the smallest executable.
 2. Read `tests/` for one focused program per feature.
 3. Read `examples/library_tour.sld` for modules and the standard library.
-4. Read `src/Parser.sol` and `src/Asm.sol` for the implementation.
+4. Read `src/Parser.sol`, `src/Checker.sol` and `src/Asm.sol` for the implementation.
 5. Read `docs/how-it-works.md` for the full pipeline.

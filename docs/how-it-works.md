@@ -193,7 +193,7 @@ compiler.
 
 | Command | What it checks |
 |---|---|
-| `forge test` | 15 unit tests: lexer, parser, macros, Mach-O, AOT pipeline |
+| `forge test` | 23 unit tests: lexer, parser, macros, checker, Mach-O, AOT pipeline |
 | `tools/test-aot.ps1` | builds every `tests/*.sld`, runs it, expects exit 42 |
 | `tools/test-tour.ps1` | all 100 `examples/tour` programs return 42 |
 | `tools/parser-diff.ps1` | native parser histogram matches the bootstrap |
@@ -209,8 +209,12 @@ instructions. It lets the full suite run on Windows and Linux; the produced
 
 ## Limits
 
-- There is no type-checking pass yet. Some mistakes surface in codegen, others
-  at runtime.
+- Every build runs a checking pass (`src/Checker.sol`) after macro
+  expansion. It reports undefined names and calls, wrong argument counts,
+  assignment to immutable bindings, loop jumps outside loops, unknown
+  match tags and fields, and literal type mismatches — with line numbers,
+  before any code is emitted. It is deliberately conservative: when it
+  cannot be sure, it stays quiet rather than guessing.
 - solc's non-IR backend has a 16-slot stack limit. `via_ir` is deliberately
   forbidden (it needs far more RAM), so large emitters are split into small
   helper functions.

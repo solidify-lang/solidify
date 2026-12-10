@@ -645,6 +645,7 @@ implicit allocation is introduced.
 | 1 | integer `as` casts, `do while`, indexed `for`, top-level `static` | done: `tests/casts_wrap.sld`, `tests/do_while.sld`, `tests/for_indexed.sld`, `tests/static_global.sld` |
 | 1 | `use` imports expanded by the driver, include-once, cycle detection | done: `tools/expand_uses.py`, `tests/modules.sld` |
 | 1 | standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert` | done: `tests/stdlib.sld` |
+| 1 | checking pass in the build: undefined names/calls, arity, immutable assignment, loop jumps, tag/field names, literal type mismatches | done: `src/Checker.sol`, forge tests in `src/AOT.t.sol` |
 | 2 | lexer written in `.sld`, diff-tested against the Solidity front end | done: `tests/self_lex.sld` |
 | 2 | parser written in `.sld` | prototype: `tests/self_parse.sld` covers types, classes, interfaces, impls, enums, errors, functions, loops, macros, match and expressions; construct histogram diffed by `tools/parser-diff.ps1` |
 | 3 | assembler + linker written in `.sld` (`native/macho.sld`, `native/codegen.sld`), byte-identical `.out` for the subset translator | done for `examples/hello_world.sld`: `tests/self_translate.sld`, diffed by `tools/translator-diff.ps1`. Scalable by construction: hashed labels, amortized word vectors, single-pass linker with streaming file output (`macho_write_file`); `tests/self_stress.sld` (120k statements, 2000 functions) runs via `tools/stress-translate.ps1`. Full-AST codegen pending |
