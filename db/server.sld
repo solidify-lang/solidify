@@ -121,6 +121,9 @@ func exec_cmd(c: Conn, line: *u8, n: int) -> int {
         }
         let key = dup_bytes(line + sp1 + 1, sp2 - sp1 - 1);
         let val = dup_bytes(line + sp2 + 1, n - sp2 - 1);
+        if kv_find(g_kv, key, sp2 - sp1 - 1) < 0 && g_kv.count >= 1000000 {
+            return reply_err(c, "store full");
+        }
         kv_set(g_kv, key, sp2 - sp1 - 1, val, n - sp2 - 1);
         buf_put_cstr(c.outb, "+OK\n");
         return 0;
@@ -275,8 +278,8 @@ func get_bit(set: *u8, fd: int) -> int {
 }
 
 export func main() -> int {
-    g_kv = kv_new(4096);
     g_tv = $alloc(16);
+    g_kv = kv_new_seed(4096, now_us() & 2147483647);
     pool = $alloc(max_conns * 8);
     let rfds = $alloc(128);
     let tv = $alloc(16);
@@ -337,7 +340,8 @@ export func main() -> int {
         if ready > 0 and get_bit(rfds, listener) != 0 {
             let nfd = $accept(listener, 0, 0);
             if nfd >= 0 {
-                if nconns >= max_conns {
+                # fd_set holds 1024 bits; refuse anything past it.
+                if nfd >= 1000 || nconns >= max_conns {
                     $close(nfd);
                 } else {
                     $fcntl(nfd, 4, 4);

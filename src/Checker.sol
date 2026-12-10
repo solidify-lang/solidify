@@ -390,7 +390,7 @@ library SolidifyChecker {
     function stmtAssign(State memory s, uint32 id) internal pure {
         Node memory n = s.arena.slots[id];
         (uint8 rc, ) = walkExpr(s, n.b);
-        if (s.arena.slots[n.a].kind == NodeKind.Name) {
+        if (n.a != AstLib.NIL && s.arena.slots[n.a].kind == NodeKind.Name) {
             string memory nm = s.arena.slots[n.a].text;
             int256 bi = lookup(s, hash(nm));
             if (bi < 0) {

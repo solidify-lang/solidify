@@ -2,7 +2,7 @@
 
 *A small language for people who want to know what the machine is doing.*
 
-Spec v0.5 — this is the whole language, in one file.
+Spec v0.6 — this is the whole language, in one file.
 
 > v0.1 wore somebody else's clothes. This version has its own syntax: `func` instead of `fn`,
 > `let mut` instead of `var`, `$`-prefixed intrinsics, `!!` for error unions, and `after`
@@ -16,6 +16,14 @@ Spec v0.5 — this is the whole language, in one file.
 > Solidify, checked arithmetic by default, explicit integer casts, top-level `static` globals,
 > `do { ... } while`, indexed iteration, and NUL-terminated `$print` / `$println`. The surface
 > is still small and the runtime is still the same bump allocator over syscalls.
+>
+> v0.6 hardens what exists: a checking pass runs on every build (undefined names and calls,
+> wrong argument counts, immutable assignment, plain type mismatches), parser and macro
+> expansion are depth- and step-bounded so hostile input gets diagnostics instead of stack
+> overflows, integer literals saturate instead of overflowing, and the allocator maps at
+> least the requested size. It also adds socket intrinsics (`$socket`, `$bind`, `$listen`,
+> `$accept`, `$fcntl`, `$select`, `$gettimeofday`) — enough to write `db/server.sld`, a TCP
+> key-value store with rate limits and flood caps, in the language itself.
 
 ---
 
@@ -647,7 +655,7 @@ implicit allocation is introduced.
 | 1 | checked `+ - * / %` with overflow and divide-by-zero traps; explicit `$*_wrap` escapes | done: `tests/casts_wrap.sld` |
 | 1 | integer `as` casts, `do while`, indexed `for`, top-level `static` | done: `tests/casts_wrap.sld`, `tests/do_while.sld`, `tests/for_indexed.sld`, `tests/static_global.sld` |
 | 1 | `use` imports expanded by the driver, include-once, cycle detection | done: `tools/expand_uses.py`, `tests/modules.sld` |
-| 1 | standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert` | done: `tests/stdlib.sld` |
+| 1 | standard library: `std/io`, `std/str`, `std/math`, `std/mem`, `std/sort`, `std/assert`, `std/buf` | done: `tests/stdlib.sld`, `tests/buf.sld` |
 | 1 | checking pass in the build: undefined names/calls, arity, immutable assignment, loop jumps, tag/field names, literal type mismatches | done: `src/Checker.sol`, forge tests in `src/AOT.t.sol` |
 | 2 | lexer written in `.sld`, diff-tested against the Solidity front end | done: `tests/self_lex.sld` |
 | 2 | parser written in `.sld` | prototype: `tests/self_parse.sld` covers types, classes, interfaces, impls, enums, errors, functions, loops, macros, match and expressions; construct histogram diffed by `tools/parser-diff.ps1` |

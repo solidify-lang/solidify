@@ -9,10 +9,11 @@ export type Kv = {
     state: WVec,
     cap: int,
     count: int,
+    seed: int,
 };
 
-func kv_hash(k: *u8, n: int) -> int {
-    let mut h = 5381;
+func kv_hash(k: *u8, n: int, seed: int) -> int {
+    let mut h = 5381 ^ seed;
     let mut i = 0;
     while i < n {
         h = (h * 33) ^ $peek8(k + i);
@@ -40,6 +41,10 @@ func blank_vec(cap: int) -> WVec {
 }
 
 export func kv_new(cap: int) -> Kv {
+    return kv_new_seed(cap, 0);
+}
+
+export func kv_new_seed(cap: int, seed: int) -> Kv {
     let mut c = 1024;
     while c < cap {
         c *= 2;
@@ -52,6 +57,7 @@ export func kv_new(cap: int) -> Kv {
         state: blank_vec(c),
         cap: c,
         count: 0,
+        seed: seed & 2147483647,
     };
 }
 
@@ -66,6 +72,7 @@ func kv_grow(kv: Kv) -> int {
         state: blank_vec(nc),
         cap: nc,
         count: kv.count,
+        seed: kv.seed,
     };
     let mut i = 0;
     while i < kv.cap {
@@ -85,7 +92,7 @@ func kv_grow(kv: Kv) -> int {
 }
 
 func kv_put_slot(kv: Kv, key: *u8, klen: int, val: *u8, vlen: int) -> int {
-    let mut pos = kv_hash(key, klen) & (kv.cap - 1);
+    let mut pos = kv_hash(key, klen, kv.seed) & (kv.cap - 1);
     while $peek64(kv.state.data + pos * 8) == 1 {
         pos = (pos + 1) & (kv.cap - 1);
     }
@@ -99,7 +106,7 @@ func kv_put_slot(kv: Kv, key: *u8, klen: int, val: *u8, vlen: int) -> int {
 
 # Slot of key, or -1. First tombstone is reused on insert via kv_insert_at.
 export func kv_find(kv: Kv, key: *u8, klen: int) -> int {
-    let mut pos = kv_hash(key, klen) & (kv.cap - 1);
+    let mut pos = kv_hash(key, klen, kv.seed) & (kv.cap - 1);
     while true {
         let st = $peek64(kv.state.data + pos * 8);
         if st == 0 {

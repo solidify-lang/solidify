@@ -184,6 +184,7 @@ Implemented natively:
 - `static` globals, `do while`, indexed `for`, integer/boolean `match`
 - checked `+ - * / %`, explicit `as` casts, `$print` / `$println`, `$*_wrap`
 - a checking pass on every build: undefined names/calls, arity, immutable assignment, plain type mismatches
+- a TCP key-value database in `db/` with rate limits, size caps, and flood protections
 - Mach-O 64-bit x86-64 output with `LC_MAIN`
 
 Not there yet: per-instantiation generics, full-AST native codegen, and the EVM profile. See [Solidify.md §11.3](Solidify.md#113-self-hosting-roadmap).

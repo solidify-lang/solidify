@@ -11,6 +11,7 @@ library SolidifyMacro {
         uint32 n;
         uint32 gensym;
         uint32 depth;
+        uint32 steps;
         string[] errors;
         uint32 nerr;
     }
@@ -233,8 +234,13 @@ library SolidifyMacro {
     function expandMacroStmt(Arena memory a, uint32 idx, uint32 callId, State memory s)
         internal pure returns (uint32)
     {
-        if (s.depth >= 64) {
+        if (s.depth >= 12) {
             fail(s, "macro: expansion depth limit reached");
+            return callId;
+        }
+        s.steps++;
+        if (s.steps > 200000) {
+            fail(s, "macro: expansion step limit reached");
             return callId;
         }
         s.depth++;
@@ -269,8 +275,13 @@ library SolidifyMacro {
         if (callee.kind == NodeKind.Name) {
             (uint32 idx, bool found) = findMacro(s, callee.text);
             if (found) {
-                if (s.depth >= 64) {
+                if (s.depth >= 12) {
                     fail(s, "macro: expansion depth limit reached");
+                    return id;
+                }
+                s.steps++;
+                if (s.steps > 200000) {
+                    fail(s, "macro: expansion step limit reached");
                     return id;
                 }
                 s.depth++;

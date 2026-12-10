@@ -44,7 +44,11 @@ The server assumes clients can be hostile and keeps its promises cheap:
 - **Idle timeout.** Connections quiet for 10 seconds are closed, which
   also ends slow-drip (slowloris) stalls.
 - **Connection cap.** At most 128 connections; extras are accepted and
-  immediately closed so the listen backlog drains fast.
+  immediately closed so the listen backlog drains fast. File descriptors
+  past the 1024-bit `fd_set` are refused outright.
+- **Store cap.** At most 1,000,000 keys; further new keys get
+  `-ERR store full` instead of growing memory without bound. Hash seeds
+  are randomized per process, so crafted collision floods don't work.
 - **Event loop.** One `select` loop serves every socket; a busy or
   abusive client cannot starve the others beyond its own turn.
 

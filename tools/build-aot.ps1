@@ -144,6 +144,13 @@ try {
 
     # ---- targets -------------------------------------------------------------
 
+    # Cache key includes the compiler itself, so stale outputs cannot hide changes.
+    $compilerHash = ''
+    $shaC = [Security.Cryptography.SHA256]::Create()
+    foreach ($cf in (Get-ChildItem (Join-Path $root 'src') -Filter '*.sol' | Sort-Object Name)) {
+        $compilerHash += Sha256Hex ([IO.File]::ReadAllBytes($cf.FullName))
+    }
+
     $targets = if ($Files.Count) { $Files } else { (Get-ChildItem (Join-Path $root 'examples') -Filter '*.sld' | Sort-Object Name).FullName }
     $rows = @()
     foreach ($file in $targets) {
@@ -166,7 +173,7 @@ try {
 
         if (-not $StatsOut -and -not $NoCache -and (Test-Path $cacheFile) -and (Test-Path $out)) {
             $old = Get-Content $cacheFile -Raw | ConvertFrom-Json
-            if ($old.srcHash -eq $srcHash) {
+            if ($old.srcHash -eq $srcHash -and $old.compilerHash -eq $compilerHash) {
                 $rows += [pscustomobject]@{ name=$name; state='cached'; nodes=$old.nodes; bytes=$old.bytes; front=0; cc='mach-o' }
                 continue
             }
@@ -212,7 +219,7 @@ try {
         }
         [IO.File]::WriteAllBytes($out, $machoBytes)
 
-        @{ srcHash=$srcHash; nodes=[int]$d.nodes; bytes=[int]$d.codeBytes } | ConvertTo-Json | Set-Content $cacheFile
+        @{ srcHash=$srcHash; compilerHash=$compilerHash; nodes=[int]$d.nodes; bytes=[int]$d.codeBytes } | ConvertTo-Json | Set-Content $cacheFile
         $rows += [pscustomobject]@{ name=$name; state='built'; nodes=[int]$d.nodes; bytes=[int]$d.codeBytes; front=$frontMs; cc='mach-o' }
     }
 

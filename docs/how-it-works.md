@@ -193,8 +193,9 @@ compiler.
 
 | Command | What it checks |
 |---|---|
-| `forge test` | 24 unit tests: lexer, parser, macros, checker, Mach-O, AOT pipeline |
-| `tools/test-aot.ps1` | builds every `tests/*.sld`, runs it, expects exit 42 |
+| `forge test` | 27 unit tests: lexer, parser, macros, checker, Mach-O, AOT pipeline |
+| `tools/test-aot.ps1` | builds every `tests/*.sld`, runs it, expects exit 42 (`self_stress` is built but run only by the stress tool) |
+| `tools/test-db.py` | TCP database: correctness, throughput, flood limit, oversize rejection |
 | `tools/test-tour.ps1` | all 100 `examples/tour` programs return 42 |
 | `tools/parser-diff.ps1` | native parser histogram matches the bootstrap |
 | `tools/translator-diff.ps1` | native (`.sld`) translator output byte-identical to the bootstrap |

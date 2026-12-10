@@ -13,6 +13,7 @@ library SolidifyParser {
         string[] errors;
         uint nerr;
         bool noStruct; // conditions must not swallow '{' as a struct literal
+        uint32 depth;
     }
 
     // ---- plumbing -------------------------------------------------------------
@@ -86,7 +87,8 @@ library SolidifyParser {
             arena: AstLib.init(uint32(toks.length * 2 + 16)),
             errors: new string[](toks.length + 8),
             nerr: 0,
-            noStruct: false
+            noStruct: false,
+            depth: 0
         });
 
         Token memory origin = Token(Tok.End, "", 1, 1);
@@ -593,7 +595,14 @@ library SolidifyParser {
     }
 
     function expr(State memory p) internal pure returns (uint32) {
-        return binary(p, 1);
+        if (p.depth >= 16) {
+            complain(p, "expression nested too deeply");
+            return node(p, NodeKind.IntLit, "0", cur(p));
+        }
+        p.depth++;
+        uint32 r = binary(p, 1);
+        p.depth--;
+        return r;
     }
 
     function binary(State memory p, uint8 minPrec) internal pure returns (uint32) {
@@ -614,13 +623,27 @@ library SolidifyParser {
 
     function unary(State memory p) internal pure returns (uint32) {
         Token memory t = cur(p);
-        if (eat(p, Tok.Minus)) return wrap(p, NodeKind.Unary, "-", t);
-        if (eat(p, Tok.KwNot)) return wrap(p, NodeKind.Unary, "not", t);
-        if (eat(p, Tok.Tilde)) return wrap(p, NodeKind.Unary, "~", t);
-        if (eat(p, Tok.Star)) return wrap(p, NodeKind.Unary, "*", t);
-        if (eat(p, Tok.Amp)) return wrap(p, NodeKind.Unary, "&", t);
-        if (eat(p, Tok.Bang)) return wrap(p, NodeKind.Lift, "!", t);
+        if (eat(p, Tok.Minus)) return deep(p, NodeKind.Unary, "-", t);
+        if (eat(p, Tok.KwNot)) return deep(p, NodeKind.Unary, "not", t);
+        if (eat(p, Tok.Tilde)) return deep(p, NodeKind.Unary, "~", t);
+        if (eat(p, Tok.Star)) return deep(p, NodeKind.Unary, "*", t);
+        if (eat(p, Tok.Amp)) return deep(p, NodeKind.Unary, "&", t);
+        if (eat(p, Tok.Bang)) return deep(p, NodeKind.Lift, "!", t);
         return postfix(p);
+    }
+
+    // Bounds prefix/nesting recursion so hostile input cannot exhaust the stack.
+    function deep(State memory p, NodeKind k, string memory text, Token memory t)
+        internal pure returns (uint32)
+    {
+        if (p.depth >= 16) {
+            complain(p, "expression nested too deeply");
+            return node(p, NodeKind.IntLit, "0", t);
+        }
+        p.depth++;
+        uint32 r = wrap(p, k, text, t);
+        p.depth--;
+        return r;
     }
 
     function wrap(State memory p, NodeKind k, string memory text, Token memory origin)
@@ -924,7 +947,10 @@ library SolidifyParser {
             else if (c >= 97 && c <= 102) d = c - 97 + 10;
             else break;
             if (d >= base) break;
-            acc = acc * int256(base) + int256(d);
+            // Saturate instead of overflowing on absurd literals.
+            if (acc <= 4611686018427387904) {
+                acc = acc * int256(base) + int256(d);
+            }
         }
         return acc;
     }

@@ -212,6 +212,55 @@ contract AOTTest {
         ));
     }
 
+    function wrap(string memory pre, string memory mid, string memory post, uint32 n, bytes1 open, bytes1 close)
+        internal pure returns (bytes memory)
+    {
+        bytes memory b = new bytes(bytes(pre).length + n * 2 + bytes(mid).length + bytes(post).length);
+        uint o = 0;
+        for (uint i = 0; i < bytes(pre).length; i++) b[o++] = bytes(pre)[i];
+        for (uint i = 0; i < n; i++) b[o++] = open;
+        for (uint i = 0; i < bytes(mid).length; i++) b[o++] = bytes(mid)[i];
+        for (uint i = 0; i < n; i++) b[o++] = close;
+        for (uint i = 0; i < bytes(post).length; i++) b[o++] = bytes(post)[i];
+        return b;
+    }
+
+    function testHugeLiteralDoesNotRevert() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "export func main() -> int { return 99999999999999999999999999999999999999; }"
+        ));
+        require(r.macho.length > 0, "huge literal saturates instead of reverting");
+    }
+
+    function testDeepNestingIsDiagnosed() public view {
+        bytes memory src = wrap(
+            "export func main() -> int { return ", "1", "; }", 600, bytes1("("), bytes1(")")
+        );
+        SolidifyAOT.Result memory r = aot.build(src);
+        require(r.diagnostics > 0, "deep nesting reported");
+        require(r.macho.length == 0, "no executable for hostile nesting");
+    }
+
+    function testMacroDepthIsDiagnosed() public view {
+        string memory pre = "macro m(x) => quote (unquote(x));"
+            "export func main() -> int { return ";
+        bytes memory b = new bytes(bytes(pre).length + 304);
+        uint o = 0;
+        for (uint i = 0; i < bytes(pre).length; i++) b[o++] = bytes(pre)[i];
+        for (uint i = 0; i < 100; i++) {
+            b[o++] = bytes1("m");
+            b[o++] = bytes1("(");
+        }
+        b[o++] = bytes1("1");
+        for (uint i = 0; i < 100; i++) b[o++] = bytes1(")");
+        b[o++] = bytes1(";");
+        b[o++] = bytes1(" ");
+        b[o++] = bytes1("}");
+        SolidifyAOT.Result memory r = aot.build(b);
+        require(r.diagnostics > 0, "macro depth reported");
+        require(r.macho.length == 0, "no executable for runaway macros");
+    }
+
     function testCheckerMethodArity() public view {
         SolidifyAOT.Result memory ok = aot.build(bytes(
             "type P = { x: int };"
