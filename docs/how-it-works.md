@@ -193,7 +193,7 @@ compiler.
 
 | Command | What it checks |
 |---|---|
-| `forge test` | 23 unit tests: lexer, parser, macros, checker, Mach-O, AOT pipeline |
+| `forge test` | 24 unit tests: lexer, parser, macros, checker, Mach-O, AOT pipeline |
 | `tools/test-aot.ps1` | builds every `tests/*.sld`, runs it, expects exit 42 |
 | `tools/test-tour.ps1` | all 100 `examples/tour` programs return 42 |
 | `tools/parser-diff.ps1` | native parser histogram matches the bootstrap |

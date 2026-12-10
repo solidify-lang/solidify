@@ -6,7 +6,7 @@ type Buf = {
 };
 
 export func buf_new(cap: int) -> Buf {
-    let c = cap;
+    let mut c = cap;
     if c < 16 {
         c = 16;
     }

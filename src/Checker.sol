@@ -323,7 +323,12 @@ library SolidifyChecker {
     }
 
     function mismatch(uint8 a, uint8 b) internal pure returns (bool) {
-        return a != 0 && b != 0 && fam(a) != fam(b);
+        if (a == 0 || b == 0) return false;
+        if (a == 5 || b == 5) {
+            uint8 o = a == 5 ? b : a;
+            return o == 3 || o == 4 || o == 7;
+        }
+        return fam(a) != fam(b);
     }
 
     // ---- functions --------------------------------------------------------------
@@ -525,6 +530,7 @@ library SolidifyChecker {
         if (findHash(s.types, s.ntypes, hash(nm)) >= 0) return (0, nm);
         if (findHash(s.tags, s.ntags, hash(nm)) >= 0) return (0, "");
         if (findSig(s, hash(nm)) >= 0) return (0, "");
+        if (nameCat(nm) != 0) return (0, nm);
         if (eqStr(nm, "error")) return (0, "");
         if (bytes(nm).length > 6 && uint8(bytes(nm)[0]) == 101 &&
             uint8(bytes(nm)[1]) == 114 && uint8(bytes(nm)[2]) == 114 &&
@@ -648,10 +654,20 @@ library SolidifyChecker {
         if (bytes(bt).length == 0) return (0, "");
         int256 si = findSig(s, hash(string.concat(bt, ".", m.text)));
         if (si < 0) return (0, "");
-        if (s.sigs[uint256(si)].arity != nargs) {
+        uint32 want = s.sigs[uint256(si)].arity;
+        if (!typeReceiver(s, m.a) && want > 0) want -= 1;
+        if (want != nargs) {
             diagName(s, callee, "wrong number of arguments to", m.text);
         }
         return (s.sigs[uint256(si)].retCat, s.sigs[uint256(si)].retTy);
+    }
+
+    // TypeName.method(...) passes no receiver; instance calls pass self.
+    function typeReceiver(State memory s, uint32 base) internal pure returns (bool) {
+        if (s.arena.slots[base].kind != NodeKind.Name) return false;
+        string memory nm = s.arena.slots[base].text;
+        if (lookup(s, hash(nm)) >= 0) return false;
+        return findHash(s.types, s.ntypes, hash(nm)) >= 0;
     }
 
     function walkMember(State memory s, uint32 id) internal pure returns (uint8, string memory) {

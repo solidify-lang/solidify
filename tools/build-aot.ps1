@@ -153,6 +153,9 @@ try {
         $expanded = Join-Path $cacheDir "expanded-$name.sld"
         & python (Join-Path $root 'tools/expand_uses.py') $full $expanded
         if ($LASTEXITCODE -ne 0) {
+            # Drop stale output so failures cannot hide.
+            $stale = Join-Path $outDir "$name.out"
+            if (Test-Path $stale) { Remove-Item $stale }
             $rows += [pscustomobject]@{ name=$name; state='import error'; nodes=0; bytes=0; front=0; cc='mach-o' }
             continue
         }
@@ -194,6 +197,8 @@ try {
         $frontMs = $fsw.ElapsedMilliseconds
 
         if ($d.diagnostics -gt 0) {
+            # Drop stale output so failures cannot hide.
+            if (Test-Path $out) { Remove-Item $out }
             $rows += [pscustomobject]@{ name=$name; state=("diag: " + $d.errors[0]); nodes=0; bytes=0; front=$frontMs; cc='mach-o' }
             continue
         }

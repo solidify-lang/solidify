@@ -212,6 +212,20 @@ contract AOTTest {
         ));
     }
 
+    function testCheckerMethodArity() public view {
+        SolidifyAOT.Result memory ok = aot.build(bytes(
+            "type P = { x: int };"
+            "impl P { func get(self: *P) -> int { return self.x; } }"
+            "export func main() -> int { let p = P { x: 1 }; return p.get(); }"
+        ));
+        require(ok.diagnostics == 0, "method sugar passes");
+        expectDiag(bytes(
+            "type P = { x: int };"
+            "impl P { func get(self: *P) -> int { return self.x; } }"
+            "export func main() -> int { let p = P { x: 1 }; return p.get(1); }"
+        ));
+    }
+
     function testCheckerAcceptsGoodProgram() public view {
         SolidifyAOT.Result memory r = aot.build(bytes(
             "static base: int = 40;"
