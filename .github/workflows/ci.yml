@@ -49,6 +49,10 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/stress-translate.ps1
 
+      - name: Database server test
+        shell: powershell
+        run: python tools/test-db.py
+
       - name: Mach-O layout
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-macho.ps1

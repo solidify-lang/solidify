@@ -591,16 +591,18 @@ library SolidifyChecker {
 
     function knownIntrinsic(string memory n) internal pure returns (bool) {
         bytes32 h = hash(n);
-        bytes32[24] memory list = [
+        bytes32[31] memory list = [
             hash("$alloc"), hash("$push"), hash("$len"), hash("$peek8"),
             hash("$poke8"), hash("$peek32"), hash("$poke32"), hash("$peek64"),
             hash("$poke64"), hash("$copy"), hash("$read"), hash("$write"),
             hash("$open"), hash("$close"), hash("$exit"), hash("$print"),
             hash("$println"), hash("$add_wrap"), hash("$sub_wrap"),
             hash("$mul_wrap"), hash("$bitcast"), hash("$intcast"),
-            hash("$floatcast"), hash("$ptrcast")
+            hash("$floatcast"), hash("$ptrcast"), hash("$socket"),
+            hash("$bind"), hash("$listen"), hash("$accept"), hash("$fcntl"),
+            hash("$gettimeofday"), hash("$select")
         ];
-        for (uint i = 0; i < 24; i++) {
+        for (uint i = 0; i < 31; i++) {
             if (h == list[i]) return true;
         }
         return false;

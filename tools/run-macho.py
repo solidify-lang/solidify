@@ -8,8 +8,11 @@ the program. Exit status is the value in EDI.
 Usage: python tools/run-macho.py out/hello.out [--expect N] [--trace]
 """
 import argparse
+import select as select_mod
+import socket as sock_mod
 import struct
 import sys
+import time
 
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE, UC_HOOK_INSN, UC_HOOK_MEM_INVALID, UcError
 from unicorn.x86_const import (
@@ -95,22 +98,41 @@ def run(path, expect=None, trace=False, max_instr=5_000_000):
             buf = uc.reg_read(UC_X86_REG_RSI)
             n = uc.reg_read(UC_X86_REG_RDX)
             data = bytes(uc.mem_read(buf, n))
-            if fd in state["files"]:
-                state["files"][fd].write(data)
-                state["files"][fd].flush()
+            obj = state["files"].get(fd)
+            if isinstance(obj, sock_mod.socket):
+                try:
+                    uc.reg_write(UC_X86_REG_RAX, obj.send(data))
+                except (BlockingIOError, InterruptedError):
+                    uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+                except OSError:
+                    uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+            elif obj is not None:
+                obj.write(data)
+                obj.flush()
+                uc.reg_write(UC_X86_REG_RAX, n)
             elif fd == 2:
                 sys.stderr.buffer.write(data)
                 sys.stderr.buffer.flush()
+                uc.reg_write(UC_X86_REG_RAX, n)
             else:
                 sys.stdout.buffer.write(data)
                 sys.stdout.buffer.flush()
-            uc.reg_write(UC_X86_REG_RAX, n)
+                uc.reg_write(UC_X86_REG_RAX, n)
         elif nr == 0x2000003:  # read
             fd = uc.reg_read(UC_X86_REG_EDI)
             buf = uc.reg_read(UC_X86_REG_RSI)
             n = uc.reg_read(UC_X86_REG_RDX)
-            if fd in state["files"]:
-                data = state["files"][fd].read(n)
+            obj = state["files"].get(fd)
+            if isinstance(obj, sock_mod.socket):
+                try:
+                    data = obj.recv(n)
+                except (BlockingIOError, InterruptedError, OSError):
+                    uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+                else:
+                    uc.mem_write(buf, data)
+                    uc.reg_write(UC_X86_REG_RAX, len(data))
+            elif obj is not None:
+                data = obj.read(n)
                 uc.mem_write(buf, data)
                 uc.reg_write(UC_X86_REG_RAX, len(data))
             else:
@@ -145,6 +167,101 @@ def run(path, expect=None, trace=False, max_instr=5_000_000):
                 uc.reg_write(UC_X86_REG_RAX, 0)
             else:
                 uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+        elif nr == 0x2000061:  # socket
+            try:
+                s = sock_mod.socket(sock_mod.AF_INET, sock_mod.SOCK_STREAM)
+                s.setblocking(False)
+            except OSError:
+                uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+            else:
+                fd = state["nextfd"]
+                state["nextfd"] += 1
+                state["files"][fd] = s
+                uc.reg_write(UC_X86_REG_RAX, fd)
+        elif nr == 0x2000068:  # bind
+            fd = uc.reg_read(UC_X86_REG_EDI)
+            addr = uc.reg_read(UC_X86_REG_RSI)
+            raw = bytes(uc.mem_read(addr, 16))
+            port = struct.unpack(">H", raw[2:4])[0]
+            ip = ".".join(str(b) for b in raw[4:8])
+            obj = state["files"].get(fd)
+            try:
+                obj.setsockopt(sock_mod.SOL_SOCKET, sock_mod.SO_REUSEADDR, 1)
+                obj.bind((ip, port))
+                uc.reg_write(UC_X86_REG_RAX, 0)
+            except (OSError, AttributeError):
+                uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+        elif nr == 0x200006a:  # listen
+            fd = uc.reg_read(UC_X86_REG_EDI)
+            backlog = uc.reg_read(UC_X86_REG_RSI)
+            try:
+                state["files"][fd].listen(backlog)
+                uc.reg_write(UC_X86_REG_RAX, 0)
+            except (OSError, KeyError, AttributeError):
+                uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+        elif nr == 0x200001e:  # accept
+            fd = uc.reg_read(UC_X86_REG_EDI)
+            abuf = uc.reg_read(UC_X86_REG_RSI)
+            alen = uc.reg_read(UC_X86_REG_RDX)
+            try:
+                conn, peer = state["files"][fd].accept()
+            except (BlockingIOError, InterruptedError, OSError, KeyError, AttributeError):
+                uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+            else:
+                conn.setblocking(False)
+                nfd = state["nextfd"]
+                state["nextfd"] += 1
+                state["files"][nfd] = conn
+                if abuf:
+                    sa = bytearray(16)
+                    sa[0] = 16
+                    sa[1] = 2
+                    sa[2:4] = struct.pack(">H", peer[1])
+                    sa[4:8] = sock_mod.inet_aton(peer[0])
+                    uc.mem_write(abuf, bytes(sa))
+                    if alen:
+                        uc.mem_write(alen, struct.pack("<I", 16))
+                uc.reg_write(UC_X86_REG_RAX, nfd)
+        elif nr == 0x200005c:  # fcntl
+            fd = uc.reg_read(UC_X86_REG_EDI)
+            cmd = uc.reg_read(UC_X86_REG_RSI)
+            arg = uc.reg_read(UC_X86_REG_RDX)
+            obj = state["files"].get(fd)
+            if cmd == 4 and hasattr(obj, "setblocking"):
+                obj.setblocking((arg & 4) == 0)
+                uc.reg_write(UC_X86_REG_RAX, 0)
+            else:
+                uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
+        elif nr == 0x2000074:  # gettimeofday
+            ptr = uc.reg_read(UC_X86_REG_RDI)
+            t = time.time()
+            sec = int(t)
+            usec = int((t - sec) * 1_000_000)
+            uc.mem_write(ptr, struct.pack("<qq", sec, usec))
+            uc.reg_write(UC_X86_REG_RAX, 0)
+        elif nr == 0x200005d:  # select
+            rptr = uc.reg_read(UC_X86_REG_RSI)
+            tptr = uc.reg_read(UC_X86_REG_R10)
+            raw = bytes(uc.mem_read(rptr, 128)) if rptr else bytes(128)
+            fds = [fd for fd in range(1024) if raw[fd >> 3] >> (fd & 7) & 1]
+            socks = {fd: state["files"][fd] for fd in fds
+                     if isinstance(state["files"].get(fd), sock_mod.socket)}
+            timeout = None
+            if tptr:
+                sec, usec = struct.unpack("<qq", bytes(uc.mem_read(tptr, 16)))
+                timeout = sec + usec / 1_000_000
+            try:
+                ready, _, _ = select_mod.select(list(socks.values()), [], [], timeout)
+            except (OSError, ValueError):
+                ready = []
+            out = bytearray(128)
+            inv = {id(s): fd for fd, s in socks.items()}
+            for s in ready:
+                fd = inv[id(s)]
+                out[fd >> 3] |= 1 << (fd & 7)
+            if rptr:
+                uc.mem_write(rptr, bytes(out))
+            uc.reg_write(UC_X86_REG_RAX, len(ready))
         else:
             uc.reg_write(UC_X86_REG_RAX, 0xFFFFFFFFFFFFFFFF)
 

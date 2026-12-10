@@ -528,6 +528,13 @@ Intrinsics start with `$` and are the only direct window onto the machine.
 | `$open(path, flags, mode)` | `open(2)` |
 | `$close(fd)` | `close(2)` |
 | `$exit(status)` | `exit(2)` |
+| `$socket(domain, type, proto)` | `socket(2)` |
+| `$bind(fd, addr, len)` | `bind(2)` |
+| `$listen(fd, backlog)` | `listen(2)` |
+| `$accept(fd, addr, len)` | `accept(2)` |
+| `$fcntl(fd, cmd, arg)` | `fcntl(2)` |
+| `$select(nfds, readfds, 0, tv)` | `select(2)` — used by the DB server |
+| `$gettimeofday(tv, 0)` | `gettimeofday(2)` — fills `{sec, usec}` |
 | `$add_wrap(a, b)` | wrapping add |
 | `$sub_wrap(a, b)` | wrapping subtract |
 | `$mul_wrap(a, b)` | wrapping multiply |

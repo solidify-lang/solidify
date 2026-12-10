@@ -608,6 +608,9 @@ The assembler lowers these intrinsics directly:
 | `$peek64(p)` / `$poke64(p, v)` | read/write a full 64-bit word |
 | `$copy(dst, src, n)` | `rep movsb` |
 | `$read`, `$write`, `$open`, `$close`, `$exit` | the syscalls above |
+| `$socket`, `$bind`, `$listen`, `$accept`, `$fcntl` | TCP server setup (`db/server.sld` runs on these) |
+| `$select(nfds, readfds, 0, tv)` | readiness loop for the DB server |
+| `$gettimeofday(tv, 0)` | fills `{sec, usec}`; drives rate limiting |
 | `$print(s)` / `$println(s)` | write a NUL-terminated string; `$println` adds a newline |
 | `$add_wrap(a, b)` / `$sub_wrap(a, b)` / `$mul_wrap(a, b)` | explicit wrapping arithmetic |
 

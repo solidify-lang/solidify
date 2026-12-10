@@ -1248,6 +1248,21 @@ library Asm {
         return false;
     }
 
+    /// select(nfds, readfds, writefds, timeout): fourth syscall arg is r10.
+    function emitSelect(
+        Arena memory a, Node memory n, EmitState memory s
+    ) internal pure {
+        uint32 nargs = uint32(a.slots[n.b].kids.length);
+        for (uint i = nargs; i > 0; i--) emitExpr(a, a.slots[n.b].kids[i - 1], s);
+        if (nargs > 0) put1(s, 0x5f); // pop rdi
+        if (nargs > 1) put1(s, 0x5e); // pop rsi
+        if (nargs > 2) put1(s, 0x5a); // pop rdx
+        if (nargs > 3) { put1(s, 0x41); put1(s, 0x5a); } // pop r10
+        put1(s, 0xb8); emit32(s.code, s.off, 0x0200005d); s.off += 4;
+        put1(s, 0x0f); put1(s, 0x05);
+        put1(s, 0x50);
+    }
+
     function emitIntrinsic(
         Arena memory a, string memory name, Node memory n, EmitState memory s
     ) internal pure {
@@ -1286,6 +1301,13 @@ library Asm {
             return;
         }
         if (h == keccak256("$write")) { emitSyscall(a, n, s, 0x02000004); return; }
+        if (h == keccak256("$socket")) { emitSyscall(a, n, s, 0x02000061); return; }
+        if (h == keccak256("$bind")) { emitSyscall(a, n, s, 0x02000068); return; }
+        if (h == keccak256("$listen")) { emitSyscall(a, n, s, 0x0200006a); return; }
+        if (h == keccak256("$accept")) { emitSyscall(a, n, s, 0x0200001e); return; }
+        if (h == keccak256("$fcntl")) { emitSyscall(a, n, s, 0x0200005c); return; }
+        if (h == keccak256("$gettimeofday")) { emitSyscall(a, n, s, 0x02000074); return; }
+        if (h == keccak256("$select")) { emitSelect(a, n, s); return; }
         if (h == keccak256("$print")) { emitNulPrint(a, n, s, false); return; }
         if (h == keccak256("$println")) { emitNulPrint(a, n, s, true); return; }
         if (h == keccak256("$read")) { emitSyscall(a, n, s, 0x02000003); return; }
