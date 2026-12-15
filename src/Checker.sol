@@ -42,6 +42,7 @@ library SolidifyChecker {
         uint32 nfield;
         uint8 retCat;
         uint32 loops;
+        bool overflow;
     }
 
     function check(Arena memory a, uint32 root) internal pure returns (string[] memory) {
@@ -68,6 +69,16 @@ library SolidifyChecker {
             }
         }
         for (uint i = 0; i < kids.length; i++) walkDecl(s, kids[i]);
+        if (s.overflow) {
+            if (s.ndiag >= s.diags.length) {
+                s.diags[s.diags.length - 1] = "checker: internal table limit exceeded";
+            } else if (s.ndiag == 0) {
+                s.diags[0] = "checker: internal table limit exceeded";
+                s.ndiag = 1;
+            } else {
+                s.diags[s.ndiag++] = "checker: internal table limit exceeded";
+            }
+        }
         string[] memory out = new string[](s.ndiag);
         for (uint i = 0; i < s.ndiag; i++) out[i] = s.diags[i];
         return out;
@@ -92,19 +103,21 @@ library SolidifyChecker {
     }
 
     function addType(State memory s, string memory n) internal pure {
-        if (findHash(s.types, s.ntypes, hash(n)) < 0 && s.ntypes < s.types.length) {
+        if (s.ntypes >= s.types.length) { s.overflow = true; return; }
+        if (findHash(s.types, s.ntypes, hash(n)) < 0) {
             s.types[s.ntypes++] = hash(n);
         }
     }
 
     function addTag(State memory s, string memory n) internal pure {
-        if (findHash(s.tags, s.ntags, hash(n)) < 0 && s.ntags < s.tags.length) {
+        if (s.ntags >= s.tags.length) { s.overflow = true; return; }
+        if (findHash(s.tags, s.ntags, hash(n)) < 0) {
             s.tags[s.ntags++] = hash(n);
         }
     }
 
     function addField(State memory s, string memory owner, uint32 fnode) internal pure {
-        if (s.nfield >= s.fOwner.length) return;
+        if (s.nfield >= s.fOwner.length) { s.overflow = true; return; }
         (uint8 cat, string memory ty) = catOf(s, s.arena.slots[fnode].a);
         uint i = s.nfield++;
         s.fOwner[i] = hash(owner);
@@ -114,7 +127,7 @@ library SolidifyChecker {
     }
 
     function addSig(State memory s, string memory name, uint32 fn) internal pure {
-        if (s.nsig >= s.sigs.length) return;
+        if (s.nsig >= s.sigs.length) { s.overflow = true; return; }
         (uint8 rc, string memory rt) = catOf(s, s.arena.slots[fn].a);
         uint i = s.nsig++;
         s.sigs[i] = Sig({
@@ -156,6 +169,8 @@ library SolidifyChecker {
             for (uint i = 0; i < n.kids.length; i++) {
                 if (s.nerr < s.errVals.length) {
                     s.errVals[s.nerr++] = hash(s.arena.slots[n.kids[i]].text);
+                } else {
+                    s.overflow = true;
                 }
             }
         } else if (n.kind == NodeKind.FuncDecl) {
@@ -257,7 +272,7 @@ library SolidifyChecker {
     }
 
     function bind(State memory s, string memory name, uint8 cat, string memory ty, bool mut) internal pure {
-        if (s.nbind >= s.binds.length) return;
+        if (s.nbind >= s.binds.length) { s.overflow = true; return; }
         s.binds[s.nbind++] = Binding({name: hash(name), cat: cat, ty: ty, mut: mut});
     }
 
@@ -308,7 +323,7 @@ library SolidifyChecker {
     }
 
     function diag(State memory s, uint32 id, string memory msg) internal pure {
-        if (s.ndiag >= s.diags.length) return;
+        if (s.ndiag >= s.diags.length) { s.overflow = true; return; }
         s.diags[s.ndiag++] = string.concat(
             "line ", num(s.arena.slots[id].line), ": ", msg
         );

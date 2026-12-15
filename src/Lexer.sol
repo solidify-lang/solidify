@@ -140,10 +140,14 @@ library SolidifyLexer {
                 advance(c);
                 continue;
             }
-            // exponent sign
-            if ((x == 43 || x == 45) && c.i > 0) {
+            // exponent sign: only for a real exponent marker followed by a
+            // digit. 'e' is a hex digit, so 0x1e-2 must stay two tokens.
+            if ((x == 43 || x == 45) && c.i > 0 && isDigit(peek2(c))) {
                 uint8 prev = uint8(c.src[c.i - 1]);
-                if (prev == 101 || prev == 69 || prev == 112 || prev == 80) {
+                bool marker = isHexMode
+                    ? (prev == 112 || prev == 80)
+                    : (prev == 101 || prev == 69);
+                if (marker) {
                     advance(c);
                     continue;
                 }

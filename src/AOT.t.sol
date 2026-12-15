@@ -304,4 +304,66 @@ contract AOTTest {
         require(r.diagnostics == 0, "good program passes");
         require(r.macho.length > 0, "built executable");
     }
+
+    function testExponentLiteralStaysOneToken() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "export func main() -> int { let x = 1e2; return x; }"
+        ));
+        require(r.diagnostics == 0, "decimal exponent is valid");
+        require(r.codeBytes > 0, "exponent emits code");
+    }
+
+    function testHexLiteralMinusIsNotExponent() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "export func main() -> int { let x = 0x1e-2; return x; }"
+        ));
+        require(r.diagnostics == 0, "0x1e-2 is hex 30 minus 2");
+        require(r.codeBytes > 0, "hex subtraction emits code");
+    }
+
+    function testMacroErrorOverflowIsReported() public view {
+        string memory macros = "";
+        string memory calls = "";
+        for (uint i = 0; i < 60; i++) {
+            macros = string.concat(macros, "macro m", vmInt(i), "(x) => quote { unquote(y); };");
+            calls = string.concat(calls, "m", vmInt(i), "(1);");
+        }
+        string memory src = string.concat(
+            macros,
+            "export func main() -> int { ", calls, " return 0; }"
+        );
+        SolidifyAOT.Result memory r = aot.build(bytes(src));
+        require(r.diagnostics > 0, "overflowed macro errors must fail the build");
+        require(r.macho.length == 0, "no executable on error");
+        bool sawTruncation = false;
+        for (uint i = 0; i < r.errors.length; i++) {
+            if (contains(r.errors[i], "truncated")) sawTruncation = true;
+        }
+        require(sawTruncation, "truncation is surfaced");
+    }
+
+    function vmInt(uint v) internal pure returns (string memory) {
+        if (v == 0) return "0";
+        uint x = v;
+        uint digits = 0;
+        while (x > 0) { x /= 10; digits++; }
+        bytes memory b = new bytes(digits);
+        x = v;
+        while (x > 0) { digits--; b[digits] = bytes1(uint8(48 + x % 10)); x /= 10; }
+        return string(b);
+    }
+
+    function contains(string memory hay, string memory needle) internal pure returns (bool) {
+        bytes memory h = bytes(hay);
+        bytes memory n = bytes(needle);
+        if (n.length == 0 || n.length > h.length) return false;
+        for (uint i = 0; i + n.length <= h.length; i++) {
+            bool same = true;
+            for (uint j = 0; j < n.length; j++) {
+                if (h[i + j] != n[j]) { same = false; break; }
+            }
+            if (same) return true;
+        }
+        return false;
+    }
 }

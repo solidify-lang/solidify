@@ -14,6 +14,7 @@ library SolidifyMacro {
         uint32 steps;
         string[] errors;
         uint32 nerr;
+        bool overflow;
     }
 
     struct Bind {
@@ -44,6 +45,7 @@ library SolidifyMacro {
 
     function fail(State memory s, string memory note) internal pure {
         if (s.nerr < s.errors.length) s.errors[s.nerr++] = note;
+        else s.overflow = true;
     }
 
     // ---- entry ---------------------------------------------------------------
@@ -60,6 +62,14 @@ library SolidifyMacro {
         for (uint i = 0; i < r.kids.length; i++) collect(a, r.kids[i], s);
         for (uint i = 0; i < r.kids.length; i++) expandTop(a, r.kids[i], s);
 
+        if (s.overflow) {
+            if (s.nerr == 0) {
+                s.errors[0] = "macro: error limit exceeded";
+                s.nerr = 1;
+            } else {
+                s.errors[s.errors.length - 1] = "macro: error list truncated";
+            }
+        }
         out = new string[](s.nerr);
         for (uint i = 0; i < s.nerr; i++) out[i] = s.errors[i];
     }
@@ -67,6 +77,10 @@ library SolidifyMacro {
     function collect(Arena memory a, uint32 id, State memory s) internal pure {
         Node memory d = a.slots[id];
         if (d.kind != NodeKind.MacroDecl) return;
+        if (s.n >= s.names.length) {
+            fail(s, "macro: too many declarations");
+            return;
+        }
         s.names[s.n] = keccak256(bytes(d.text));
         s.decls[s.n] = id;
         s.n++;

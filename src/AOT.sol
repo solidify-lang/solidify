@@ -12,7 +12,7 @@ import "./Link.sol";
 
 /// AOT: Solidify source to Mach-O bytes.
 contract SolidifyAOT {
-    string public constant VERSION = "0.2-aot-macho";
+    string public constant VERSION = "0.2.1-aot-macho";
 
     struct Result {
         bytes macho;      // final Mach-O executable bytes
@@ -98,7 +98,7 @@ contract SolidifyAOT {
         }
     }
 
-    function build(bytes calldata source) public view returns (Result memory) {
+    function build(bytes calldata source) public pure returns (Result memory) {
         (Arena memory ast, string[] memory problems) = lexParse(source);
 
         uint32 root = rootOf(ast);
