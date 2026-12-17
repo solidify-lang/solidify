@@ -51,11 +51,18 @@ arguments in the register VM. The standard library modules `std/io`,
 `std/str`, `std/math`, `std/sort`, `std/mem`, and `std/assert` work,
 including sorting a dynamic array in place.
 
-Not yet supported by the C VM parsers: structs/classes with fields,
-enums and `match`, macros, modules beyond `std/`, and file I/O
-intrinsics (`$open`/`$read` are stubs returning -1). For those programs
-use the native compiler pipeline (`tools/build-aot.ps1`) or the browser
-interpreter, which implement the full language.
+Now supported by both C VMs: type declarations with fields, classes
+with methods, `impl` blocks for static dispatch, enums with tagged
+payloads and exhaustive `match`, pointer dereference and address-of
+(`&var`, `&arr[i]`, `&rec.field`), and static globals with an
+initializer pass. See `examples/systems.sld` for a program that
+exercises all of them; both engines produce identical output.
+
+Not yet supported by the C VM parsers: generics, macros, and modules
+beyond `std/`; file I/O intrinsics (`$open`/`$read` are stubs
+returning -1). For those programs use the native compiler pipeline
+(`tools/build-aot.ps1`) or the browser interpreter, which implement
+the full language.
 
 ## Parallel execution
 

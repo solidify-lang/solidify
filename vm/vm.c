@@ -155,6 +155,7 @@ static void lex(void) {
     } else {
       t.k = TK_SYM; t.s[0] = c; i++;
       if (c == '-' && i < slen && src[i] == '>') { t.s[1] = '>'; i++; }
+      if (c == '=' && i < slen && src[i] == '>') { t.s[1] = '>'; i++; }
       if (c == '.' && i < slen && src[i] == '.') { t.s[1] = '.'; i++; }
       if ((c == '=' || c == '!' || c == '<' || c == '>') && i < slen && src[i] == '=') { t.s[1] = '='; i++; }
       if ((c == '&' || c == '|') && i < slen && src[i] == c) { t.s[1] = c; i++; }
@@ -189,7 +190,8 @@ static void die(const char *s) { fprintf(stderr, "vm: %s\n", s); exit(1); }
 typedef enum { N_PROG, N_FUNC, N_BLOCK, N_LET, N_RET, N_IF, N_WHILE, N_FOR,
   N_EXPRSTMT, N_CALL, N_BIN, N_UN, N_NUM, N_STR, N_VAR, N_RANGE,
   N_ASSIGN, N_DO, N_BREAK, N_CONTINUE,
-  N_ARRAYLIT, N_INDEX, N_MEMBER, N_ASSIGNIDX } NodeKind;
+  N_ARRAYLIT, N_INDEX, N_MEMBER, N_ASSIGNIDX,
+  N_STRUCTLIT, N_MATCH, N_MATCHARM, N_STATIC, N_ASSIGNFIELD, N_ASSIGNPTR } NodeKind;
 
 typedef struct Node Node;
 struct Node {
@@ -215,6 +217,8 @@ static Node *primaryAtom(void) {
   if (t->k == TK_STR) { tp++; Node *p = newnode(N_STR); strcpy(p->s, t->s); return p; }
   if (eat("(")) { Node *p = expr(); expect(")"); return p; }
   if (eat("-")) { Node *p = newnode(N_UN); strcpy(p->s, "-"); p->a = primary(); return p; }
+  if (eat("*")) { Node *p = newnode(N_UN); strcpy(p->s, "*"); p->a = primary(); return p; }
+  if (eat("&")) { Node *p = newnode(N_UN); strcpy(p->s, "&"); p->a = primary(); return p; }
   if (eat("[")) {
     Node *p = newnode(N_ARRAYLIT);
     while (!at("]") && cur()->k != TK_EOF) {
@@ -226,6 +230,20 @@ static Node *primaryAtom(void) {
   }
   if (t->k == TK_ID) {
     tp++;
+    if (isupper((unsigned char)t->s[0]) && at("{")) {
+      Node *p = newnode(N_STRUCTLIT);
+      strcpy(p->s, t->s);
+      tp++;
+      while (!at("}") && cur()->k != TK_EOF) {
+        Node *fi = newnode(N_VAR); strcpy(fi->s, cur()->s); tp++;
+        expect(":");
+        fi->a = expr();
+        addkid(p, fi);
+        if (!eat(",")) break;
+      }
+      expect("}");
+      return p;
+    }
     if (at("(")) {
       tp++;
       Node *p = newnode(N_CALL); strcpy(p->s, t->s);
@@ -246,6 +264,19 @@ static Node *primaryAtom(void) {
 static Node *primary(void) {
   Node *e = primaryAtom();
   for (;;) {
+    if (at("(") && e->k == N_MEMBER) {
+      tp++;
+      Node *call = newnode(N_CALL);
+      strcpy(call->s, e->s);
+      call->a = e;
+      while (!at(")") && cur()->k != TK_EOF) {
+        addkid(call, expr());
+        if (!eat(",")) break;
+      }
+      expect(")");
+      e = call;
+      continue;
+    }
     if (at("[")) {
       tp++;
       Node *idx = expr();
@@ -322,9 +353,13 @@ static Node *tryAssign(void) {
   Node *lhs = primary();
   int adv = 0;
   int code = assignOpAhead(&adv);
-  if (code < 0 || (lhs->k != N_VAR && lhs->k != N_INDEX)) { tp = save; return NULL; }
+  int targetOk = lhs->k == N_VAR || lhs->k == N_INDEX || lhs->k == N_MEMBER ||
+                   (lhs->k == N_UN && !strcmp(lhs->s, "*"));
+  if (code < 0 || !targetOk) { tp = save; return NULL; }
   tp += adv;
-  Node *p = newnode(lhs->k == N_VAR ? N_ASSIGN : N_ASSIGNIDX);
+  Node *p = newnode(lhs->k == N_VAR ? N_ASSIGN :
+                     lhs->k == N_INDEX ? N_ASSIGNIDX :
+                     lhs->k == N_MEMBER ? N_ASSIGNFIELD : N_ASSIGNPTR);
   p->n = code;
   p->a = lhs;
   p->b = expr();
@@ -393,6 +428,33 @@ static Node *block(void) {
         Node *r = newnode(N_RANGE); r->a = it; r->b = hi; s->a = r;
       } else s->a = it;
       s->b = block();
+    } else if (eat("match")) {
+      s = newnode(N_MATCH);
+      s->a = expr();
+      expect("{");
+      while (!at("}") && cur()->k != TK_EOF) {
+        Node *arm = newnode(N_MATCHARM);
+        if (eat("otherwise")) strcpy(arm->s, "otherwise");
+        else if (cur()->k == TK_NUM) { snprintf(arm->s, sizeof(arm->s), "#%lld", cur()->n); arm->n = cur()->n; tp++; }
+        else if (cur()->k == TK_ID && (!strcmp(cur()->s, "true") || !strcmp(cur()->s, "false"))) {
+          arm->n = !strcmp(cur()->s, "true") ? 1 : 0;
+          strcpy(arm->s, arm->n ? "#1" : "#0");
+          tp++;
+        } else {
+          strcpy(arm->s, cur()->s); tp++;
+          if (eat("(")) {
+            Node *bind = newnode(N_VAR); strcpy(bind->s, cur()->s); tp++;
+            arm->a = bind;
+            expect(")");
+          }
+        }
+        expect("=>");
+        if (at("{")) arm->b = block();
+        else { Node *es = newnode(N_EXPRSTMT); es->a = expr(); arm->b = es; }
+        addkid(s, arm);
+        eat(",");
+      }
+      expect("}");
     } else {
       Node *as = tryAssign();
       if (as) { s = as; expect(";"); }
@@ -455,36 +517,209 @@ static Node *foldExpr(Node *n) {
   return n;
 }
 
+typedef struct { char *name; char **fields; int nfields; } TypeInfo;
+static TypeInfo typeReg[256];
+static int nTypeReg;
+typedef struct { char *name; char *owner; int id; int arity; } TagInfo;
+static TagInfo tagReg[512];
+static int nTagReg;
+
+static int findTypeIdx(const char *n) {
+  for (int i = 0; i < nTypeReg; i++) if (!strcmp(typeReg[i].name, n)) return i;
+  return -1;
+}
+static void regType(const char *name, char **fields, int nf) {
+  if (findTypeIdx(name) >= 0 || nTypeReg >= 256) return;
+  TypeInfo *t = &typeReg[nTypeReg++];
+  t->name = strdup(name);
+  t->nfields = nf;
+  t->fields = malloc(sizeof(char *) * (size_t)(nf > 0 ? nf : 1));
+  if (!t->fields) die("out of memory");
+  for (int i = 0; i < nf; i++) t->fields[i] = fields[i];
+}
+static int findTagIdx(const char *n) {
+  for (int i = 0; i < nTagReg; i++) if (!strcmp(tagReg[i].name, n)) return i;
+  return -1;
+}
+static int findTagInType(const char *owner, const char *n) {
+  for (int i = 0; i < nTagReg; i++)
+    if (!strcmp(tagReg[i].name, n) && !strcmp(tagReg[i].owner, owner)) return i;
+  return -1;
+}
+static void regTag(const char *name, const char *owner, int arity) {
+  if (nTagReg >= 512) die("too many enum variants");
+  int id = 0;
+  for (int i = 0; i < nTagReg; i++) if (!strcmp(tagReg[i].owner, owner)) id++;
+  TagInfo *t = &tagReg[nTagReg++];
+  t->name = strdup(name);
+  t->owner = strdup(owner);
+  t->id = id;
+  t->arity = arity;
+}
+static void skipTypeUntil(const char *a, const char *b) {
+  int depth = 0;
+  while (cur()->k != TK_EOF) {
+    if (depth == 0 && (!strcmp(cur()->s, a) || (b && !strcmp(cur()->s, b)))) break;
+    if (at("[") || at("(")) depth++;
+    else if (at("]") || at(")")) { if (!depth) break; depth--; }
+    tp++;
+  }
+}
+static void skipBraces(void) {
+  expect("{");
+  int depth = 1;
+  while (cur()->k != TK_EOF && depth > 0) {
+    if (at("{")) depth++;
+    else if (at("}")) depth--;
+    tp++;
+  }
+}
+static Node *parseFuncRest(const char *prefix) {
+  Node *f = newnode(N_FUNC);
+  char fname[200];
+  strcpy(fname, cur()->s); tp++;
+  if (prefix) {
+    char buf[400];
+    snprintf(buf, sizeof(buf), "%s.%s", prefix, fname);
+    strcpy(f->s, buf);
+  } else strcpy(f->s, fname);
+  if (at("[")) { while (!at("]") && cur()->k != TK_EOF) tp++; expect("]"); }
+  expect("(");
+  while (!at(")") && cur()->k != TK_EOF) {
+    Node *par = newnode(N_VAR); strcpy(par->s, cur()->s); tp++;
+    if (eat(":")) skipTypeUntil(",", ")");
+    addkid(f, par);
+    if (!eat(",")) break;
+  }
+  expect(")");
+  if (eat("->")) { while (!at("{") && !at(";") && cur()->k != TK_EOF) tp++; }
+  if (eat(";")) f->a = NULL;
+  else f->a = block();
+  return f;
+}
+static void parseTypeDecl(void) {
+  char tname[200];
+  strcpy(tname, cur()->s); tp++;
+  if (at("[")) { while (!at("]") && cur()->k != TK_EOF) tp++; expect("]"); }
+  expect("=");
+  if (at("{")) {
+    tp++;
+    char *fields[64]; int nf = 0;
+    while (!at("}") && cur()->k != TK_EOF) {
+      eat("export");
+      char fname[200]; strcpy(fname, cur()->s); tp++;
+      expect(":");
+      skipTypeUntil(",", "}");
+      if (nf < 64) fields[nf++] = strdup(fname);
+      if (!eat(",")) break;
+    }
+    expect("}");
+    eat(";");
+    regType(tname, fields, nf);
+  } else if (eat("enum")) {
+    regType(tname, NULL, 0);
+    expect("{");
+    while (!at("}") && cur()->k != TK_EOF) {
+      char tag[200]; strcpy(tag, cur()->s); tp++;
+      int arity = 0;
+      if (eat("(")) {
+        while (!at(")") && cur()->k != TK_EOF) {
+          tp++;
+          expect(":");
+          skipTypeUntil(",", ")");
+          arity++;
+          if (!eat(",")) break;
+        }
+        expect(")");
+      }
+      regTag(tag, tname, arity);
+      if (!eat(",")) break;
+    }
+    expect("}");
+    eat(";");
+  } else {
+    while (!at(";") && cur()->k != TK_EOF) tp++;
+    eat(";");
+    regType(tname, NULL, 0);
+  }
+}
+static void parseClassDecl(Node *prog) {
+  tp++;
+  char cname[200]; strcpy(cname, cur()->s); tp++;
+  expect("{");
+  char *fields[64]; int nf = 0;
+  while (!at("}") && cur()->k != TK_EOF) {
+    if (at("func")) { tp++; addkid(prog, parseFuncRest(cname)); continue; }
+    eat("export");
+    char fname[200]; strcpy(fname, cur()->s); tp++;
+    expect(":");
+    skipTypeUntil(";", ",");
+    if (nf < 64) fields[nf++] = strdup(fname);
+    eat(";"); eat(",");
+  }
+  expect("}");
+  eat(";");
+  regType(cname, fields, nf);
+}
+static void parseImplDecl(Node *prog) {
+  tp++;
+  char owner[200]; strcpy(owner, cur()->s); tp++;
+  if (eat("for")) { strcpy(owner, cur()->s); tp++; }
+  expect("{");
+  while (!at("}") && cur()->k != TK_EOF) {
+    if (!eat("func")) die("expected func in impl block");
+    addkid(prog, parseFuncRest(owner));
+  }
+  expect("}");
+  eat(";");
+}
+static void parseStaticDecl(Node *prog) {
+  tp++;
+  eat("mut");
+  Node *st = newnode(N_STATIC);
+  strcpy(st->s, cur()->s); tp++;
+  if (eat(":")) skipTypeUntil("=", NULL);
+  expect("=");
+  st->a = expr();
+  expect(";");
+  addkid(prog, st);
+}
+
 static Node *program(void) {
   Node *p = newnode(N_PROG);
   while (cur()->k != TK_EOF) {
     int save = tp;
     eat("export"); eat("extern");
-    if (!eat("func")) { tp = save; tp++; continue; }
-    Node *f = newnode(N_FUNC);
-    strcpy(f->s, cur()->s); tp++;
-    expect("(");
-    while (!at(")") && cur()->k != TK_EOF) {
-      Node *par = newnode(N_VAR); strcpy(par->s, cur()->s); tp++;
-      if (eat(":")) { while (!at(")") && !at(",") && cur()->k != TK_EOF) tp++; }
-      addkid(f, par);
-      if (!eat(",")) break;
+    if (at("use")) { while (!at(";") && cur()->k != TK_EOF) tp++; eat(";"); continue; }
+    if (at("type")) { tp++; parseTypeDecl(); continue; }
+    if (at("class")) { parseClassDecl(p); continue; }
+    if (at("impl")) { parseImplDecl(p); continue; }
+    if (at("interface")) {
+      tp++;
+      if (cur()->k == TK_ID) tp++;
+      if (at("{")) skipBraces();
+      eat(";");
+      continue;
     }
-    expect(")");
-    if (eat("->")) { while (!at("{") && cur()->k != TK_EOF) tp++; }
-    f->a = block();
-    addkid(p, f);
+    if (at("errors")) { while (!at(";") && cur()->k != TK_EOF) tp++; eat(";"); continue; }
+    if (at("static")) { parseStaticDecl(p); continue; }
+    if (eat("func")) { addkid(p, parseFuncRest(NULL)); continue; }
+    tp = save; tp++;
   }
   foldExpr(p);
   return p;
 }
 
-typedef enum { V_INT, V_STR, V_ARR } VKind;
+typedef enum { V_INT, V_STR, V_ARR, V_REC, V_ENUM } VKind;
 typedef struct { VKind k; long long i; char *s; } Value;
 typedef struct { int len; int cap; Value *elems; } VArray;
 static Value mkint(long long v) { Value x; x.k = V_INT; x.i = v; x.s = NULL; return x; }
 static Value mkstr(const char *s) { Value x; x.k = V_STR; x.i = 0; x.s = strdup(s); return x; }
 static Value mkarrOf(VArray *a) { Value x; x.k = V_ARR; x.i = a ? a->len : 0; x.s = (char *)a; return x; }
+typedef struct { char *type; int len; int cap; Value *elems; } VRec;
+typedef struct { char *type; int tag; int n; Value *vals; } VEnum;
+static Value mkrecOf(VRec *r) { Value x; x.k = V_REC; x.i = r ? r->len : 0; x.s = (char *)r; return x; }
+static Value mkenumOf(VEnum *e) { Value x; x.k = V_ENUM; x.i = e ? e->tag : 0; x.s = (char *)e; return x; }
 static VArray *arrNew(int cap) {
   VArray *a = malloc(sizeof(VArray));
   if (!a) die("out of memory");
@@ -512,7 +747,10 @@ enum {
   OP_PEEK8, OP_POKE8, OP_PEEK32, OP_POKE32, OP_PEEK64, OP_POKE64,
   OP_ALLOC, OP_COPY, OP_LEN, OP_EXIT, OP_WRITE,
   OP_WADD, OP_WSUB, OP_WMUL, OP_POP,
-  OP_ARRLIT, OP_IDXGET, OP_IDXSET, OP_SLICE, OP_DUP, OP_SWAP, OP_ROT3, OP_ITNEXTIDX, OP_ITEND
+  OP_ARRLIT, OP_IDXGET, OP_IDXSET, OP_SLICE, OP_DUP, OP_SWAP, OP_ROT3, OP_ITNEXTIDX, OP_ITEND,
+  OP_RECLIT, OP_FIELD, OP_FIELDSET, OP_ENUM, OP_TAGEQ, OP_PAYLOAD, OP_CALLM,
+  OP_DEREF, OP_DEREFSET, OP_ADDR, OP_ADDRG, OP_ADDRFIELD, OP_ADDRIDX,
+  OP_LOADG, OP_STOREG, OP_NOT
 };
 
 typedef struct { int op; int a; int b; } Ins;
@@ -555,13 +793,64 @@ static void patch(Func *f, int at, int to) { f->code[at].a = to; }
 
 static void gencode(Func *f, Node *n);
 
+static char *gNames[256];
+static int nGNAMES;
+static Value globalsArr[256];
+static char *localNames[512];
+static int nLocalNames;
+static int gIdxOf(const char *n) {
+  for (int i = 0; i < nGNAMES; i++) if (!strcmp(gNames[i], n)) return i;
+  if (nGNAMES >= 256) die("too many globals");
+  gNames[nGNAMES] = strdup(n);
+  return nGNAMES++;
+}
+static int isGlobalName(const char *n) {
+  for (int i = 0; i < nGNAMES; i++) if (!strcmp(gNames[i], n)) return 1;
+  return 0;
+}
+static int isLocalNameC(const char *n) {
+  for (int i = 0; i < nLocalNames; i++) if (!strcmp(localNames[i], n)) return 1;
+  return 0;
+}
+static void addLocalName(const char *n) {
+  if (nLocalNames < 512) localNames[nLocalNames++] = strdup(n);
+}
+static void emitLoadVar(Func *f, const char *n) {
+  if (isLocalNameC(n)) emit(f, OP_LOAD, nameidx(n));
+  else if (isGlobalName(n)) emit(f, OP_LOADG, gIdxOf(n));
+  else emit(f, OP_LOAD, nameidx(n));
+}
+static void emitStoreVar(Func *f, const char *n) {
+  if (isLocalNameC(n)) emit(f, OP_STORE, nameidx(n));
+  else if (isGlobalName(n)) emit(f, OP_STOREG, gIdxOf(n));
+  else emit(f, OP_STORE, nameidx(n));
+}
+
 static void genexpr(Func *f, Node *n) {
   if (!n) { emit(f, OP_PUSH, constidx(mkint(0))); return; }
   switch (n->k) {
     case N_NUM: emit(f, OP_PUSH, constidx(mkint(n->n))); return;
     case N_STR: emit(f, OP_PUSH, constidx(mkstr(n->s))); return;
-    case N_VAR: emit(f, OP_LOAD, nameidx(n->s)); return;
-    case N_UN: genexpr(f, n->a); emit(f, OP_NEG, 0); return;
+    case N_VAR: {
+      int tg = findTagIdx(n->s);
+      if (tg >= 0 && tagReg[tg].arity == 0) { emit2(f, OP_ENUM, tg, 0); return; }
+      emitLoadVar(f, n->s);
+      return;
+    }
+    case N_UN:
+      if (!strcmp(n->s, "*")) { genexpr(f, n->a); emit(f, OP_DEREF, 0); return; }
+      if (!strcmp(n->s, "&")) {
+        if (n->a->k == N_VAR) {
+          if (isGlobalName(n->a->s) && !isLocalNameC(n->a->s)) emit(f, OP_ADDRG, gIdxOf(n->a->s));
+          else emit(f, OP_ADDR, nameidx(n->a->s));
+          return;
+        }
+        if (n->a->k == N_MEMBER) { genexpr(f, n->a->a); emit(f, OP_ADDRFIELD, nameidx(n->a->s)); return; }
+        if (n->a->k == N_INDEX) { genexpr(f, n->a->a); genexpr(f, n->a->b); emit(f, OP_ADDRIDX, 0); return; }
+        die("address-of requires a variable, field, or index");
+      }
+      if (!strcmp(n->s, "not")) { genexpr(f, n->a); emit(f, OP_NOT, 0); return; }
+      genexpr(f, n->a); emit(f, OP_NEG, 0); return;
     case N_BIN:
       if (!strcmp(n->s, "&&")) {
         genexpr(f, n->a); int j = emitj(f, OP_JZ);
@@ -608,10 +897,22 @@ static void genexpr(Func *f, Node *n) {
         emit(f, OP_IDXGET, 0);
       }
       return;
+    case N_STRUCTLIT: {
+      int ti = findTypeIdx(n->s);
+      if (ti < 0) { fprintf(stderr, "vm: unknown type '%s'\n", n->s); exit(1); }
+      for (int fi = 0; fi < typeReg[ti].nfields; fi++) {
+        Node *found = NULL;
+        for (int k = 0; k < n->nkids; k++) if (!strcmp(n->kids[k]->s, typeReg[ti].fields[fi])) found = n->kids[k];
+        if (found) genexpr(f, found->a);
+        else emit(f, OP_PUSH, constidx(mkint(0)));
+      }
+      emit2(f, OP_RECLIT, ti, typeReg[ti].nfields);
+      return;
+    }
     case N_MEMBER:
-      if (strcmp(n->s, "len")) die("unsupported member access in stack VM");
+      if (!strcmp(n->s, "len")) { genexpr(f, n->a); emit(f, OP_LEN, 0); return; }
       genexpr(f, n->a);
-      emit(f, OP_LEN, 0);
+      emit(f, OP_FIELD, nameidx(n->s));
       return;
     case N_RANGE:
       genexpr(f, n->a); genexpr(f, n->b); return;
@@ -646,6 +947,26 @@ static void genexpr(Func *f, Node *n) {
       if (!strcmp(n->s, "$add_wrap")) { genexpr(f, n->kids[0]); genexpr(f, n->kids[1]); emit(f, OP_WADD, 0); return; }
       if (!strcmp(n->s, "$sub_wrap")) { genexpr(f, n->kids[0]); genexpr(f, n->kids[1]); emit(f, OP_WSUB, 0); return; }
       if (!strcmp(n->s, "$mul_wrap")) { genexpr(f, n->kids[0]); genexpr(f, n->kids[1]); emit(f, OP_WMUL, 0); return; }
+      if (n->a && n->a->k == N_MEMBER && n->a->a && n->a->a->k == N_VAR) {
+        int tg = findTagInType(n->a->a->s, n->s);
+        if (tg >= 0) {
+          for (int i = 0; i < n->nkids; i++) genexpr(f, n->kids[i]);
+          emit2(f, OP_ENUM, tg, n->nkids);
+          return;
+        }
+        genexpr(f, n->a->a);
+        for (int i = 0; i < n->nkids; i++) genexpr(f, n->kids[i]);
+        emit2(f, OP_CALLM, nameidx(n->s), n->nkids);
+        return;
+      }
+      if (!n->a) {
+        int tg = findTagIdx(n->s);
+        if (tg >= 0) {
+          for (int i = 0; i < n->nkids; i++) genexpr(f, n->kids[i]);
+          emit2(f, OP_ENUM, tg, n->nkids);
+          return;
+        }
+      }
       if (idx < 0) die("unknown function in call");
       for (int i = 0; i < n->nkids; i++) genexpr(f, n->kids[i]);
       emit2(f, OP_CALL, idx, n->nkids); return;
@@ -657,12 +978,13 @@ static void genexpr(Func *f, Node *n) {
 static int vmBrkList[4096], vmContList[4096];
 static int vmNBrk, vmNCont;
 
+static int matchCtr;
 static void gencode(Func *f, Node *n) {
   switch (n->k) {
     case N_BLOCK:
       for (int i = 0; i < n->nkids; i++) gencode(f, n->kids[i]);
       return;
-    case N_LET: genexpr(f, n->a); emit(f, OP_STORE, nameidx(n->s)); return;
+    case N_LET: genexpr(f, n->a); emit(f, OP_STORE, nameidx(n->s)); addLocalName(n->s); return;
     case N_EXPRSTMT: genexpr(f, n->a); return;
     case N_RET: genexpr(f, n->a); emit(f, OP_RET, 0); return;
     case N_IF: {
@@ -708,8 +1030,8 @@ static void gencode(Func *f, Node *n) {
     case N_ASSIGN: {
       static const int assignOps[] = {0, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR};
       if (n->n == 0) genexpr(f, n->b);
-      else { emit(f, OP_LOAD, nameidx(n->a->s)); genexpr(f, n->b); emit(f, assignOps[n->n], 0); }
-      emit(f, OP_STORE, nameidx(n->a->s));
+      else { emitLoadVar(f, n->a->s); genexpr(f, n->b); emit(f, assignOps[n->n], 0); }
+      emitStoreVar(f, n->a->s);
       return;
     }
     case N_ASSIGNIDX: {
@@ -752,6 +1074,68 @@ static void gencode(Func *f, Node *n) {
       vmNBrk = svB; vmNCont = svC;
       return;
     }
+    case N_MATCH: {
+      char buf[32];
+      snprintf(buf, sizeof(buf), "__match%d", matchCtr++);
+      int tmp = nameidx(buf);
+      genexpr(f, n->a);
+      emit(f, OP_STORE, tmp);
+      int ends[512]; int nends = 0;
+      for (int ai = 0; ai < n->nkids; ai++) {
+        Node *arm = n->kids[ai];
+        int jz = -1;
+        if (strcmp(arm->s, "otherwise")) {
+          emit(f, OP_LOAD, tmp);
+          if (arm->s[0] == '#') {
+            emit(f, OP_PUSH, constidx(mkint(arm->n)));
+            emit(f, OP_EQ, 0);
+          } else {
+            int tg = findTagIdx(arm->s);
+            if (tg < 0) { fprintf(stderr, "vm: unknown match pattern '%s'\n", arm->s); exit(1); }
+            emit(f, OP_TAGEQ, tg);
+          }
+          jz = emitj(f, OP_JZ);
+        }
+        if (arm->a) {
+          emit(f, OP_LOAD, tmp);
+          emit(f, OP_PAYLOAD, 0);
+          emit(f, OP_STORE, nameidx(arm->a->s));
+          addLocalName(arm->a->s);
+        }
+        gencode(f, arm->b);
+        if (nends < 512) ends[nends++] = emitj(f, OP_JMP);
+        if (jz >= 0) patch(f, jz, f->n);
+      }
+      for (int i = 0; i < nends; i++) patch(f, ends[i], f->n);
+      return;
+    }
+    case N_ASSIGNFIELD: {
+      static const int assignOps3[] = {0, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR};
+      if (n->n == 0) {
+        genexpr(f, n->a->a); genexpr(f, n->b);
+        emit(f, OP_FIELDSET, nameidx(n->a->s));
+      } else {
+        int ta = nameidx("__ixarr");
+        genexpr(f, n->a->a); emit(f, OP_STORE, ta);
+        emit(f, OP_LOAD, ta); emit(f, OP_FIELD, nameidx(n->a->s));
+        genexpr(f, n->b); emit(f, assignOps3[n->n], 0);
+        emit(f, OP_LOAD, ta); emit(f, OP_SWAP, 0);
+        emit(f, OP_FIELDSET, nameidx(n->a->s));
+      }
+      return;
+    }
+    case N_ASSIGNPTR: {
+      static const int assignOps4[] = {0, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR};
+      genexpr(f, n->a->a);
+      if (n->n != 0) {
+        emit(f, OP_DUP, 0); emit(f, OP_DEREF, 0);
+        genexpr(f, n->b); emit(f, assignOps4[n->n], 0);
+      } else genexpr(f, n->b);
+      emit(f, OP_DEREFSET, 0);
+      return;
+    }
+    case N_STATIC:
+      return;
     default: die("bad statement node");
   }
 }
@@ -908,7 +1292,7 @@ static void runfunc(int idx, int argc, Value *args) {
       case OP_POKE64: { long long v = asint(pop()), p = asint(pop()); int64_t x = (int64_t)v; memcpy((void *)(uintptr_t)p, &x, 8); push(mkint(0)); break; }
       case OP_ALLOC: push(mkint((long long)(intptr_t)vmAlloc(asint(pop())))); break;
       case OP_COPY: { long long n = asint(pop()), src = asint(pop()), dst = asint(pop()); memmove((void *)(uintptr_t)dst, (void *)(uintptr_t)src, (size_t)n); push(mkint(n)); break; }
-      case OP_LEN: { Value v = pop(); push(mkint(v.k == V_STR ? (long long)strlen(v.s) : v.k == V_ARR ? ((VArray *)v.s)->len : 0)); break; }
+      case OP_LEN: { Value v = pop(); push(mkint(v.k == V_STR ? (long long)strlen(v.s) : v.k == V_ARR ? ((VArray *)v.s)->len : v.k == V_REC ? ((VRec *)v.s)->len : v.k == V_ENUM ? ((VEnum *)v.s)->n : 0)); break; }
       case OP_EXIT: exit((int)asint(pop()));
       case OP_WRITE: {
         long long n = asint(pop()); Value buf = pop();
@@ -973,6 +1357,116 @@ static void runfunc(int idx, int argc, Value *args) {
       case OP_DUP: { Value v = stack[sp - 1]; push(v); break; }
       case OP_SWAP: { Value t = stack[sp - 1]; stack[sp - 1] = stack[sp - 2]; stack[sp - 2] = t; break; }
       case OP_ROT3: { Value c = pop(), b = pop(), a = pop(); push(b); push(c); push(a); break; }
+      case OP_RECLIT: {
+        VRec *r = malloc(sizeof(VRec));
+        if (!r) die("out of memory");
+        r->type = typeReg[in.a].name;
+        r->len = in.b;
+        r->cap = in.b;
+        r->elems = malloc(sizeof(Value) * (size_t)(in.b > 0 ? in.b : 1));
+        if (!r->elems) die("out of memory");
+        for (int i = in.b - 1; i >= 0; i--) r->elems[i] = pop();
+        push(mkrecOf(r));
+        break;
+      }
+      case OP_FIELD: {
+        Value base = pop();
+        if (base.k != V_REC) die("field access on a non-record value");
+        VRec *r = (VRec *)base.s;
+        int fi = -1;
+        int ti = findTypeIdx(r->type);
+        if (ti >= 0) for (int i = 0; i < typeReg[ti].nfields; i++)
+          if (!strcmp(typeReg[ti].fields[i], names[in.a])) fi = i;
+        if (fi < 0 || fi >= r->len) die("unknown field");
+        push(r->elems[fi]);
+        break;
+      }
+      case OP_FIELDSET: {
+        Value val = pop(); Value base = pop();
+        if (base.k != V_REC) die("field assignment on a non-record value");
+        VRec *r = (VRec *)base.s;
+        int fi = -1;
+        int ti = findTypeIdx(r->type);
+        if (ti >= 0) for (int i = 0; i < typeReg[ti].nfields; i++)
+          if (!strcmp(typeReg[ti].fields[i], names[in.a])) fi = i;
+        if (fi < 0 || fi >= r->len) die("unknown field");
+        r->elems[fi] = val;
+        push(mkint(0));
+        break;
+      }
+      case OP_ENUM: {
+        VEnum *e = malloc(sizeof(VEnum));
+        if (!e) die("out of memory");
+        e->type = tagReg[in.a].owner;
+        e->tag = in.a;
+        e->n = in.b;
+        e->vals = malloc(sizeof(Value) * (size_t)(in.b > 0 ? in.b : 1));
+        if (!e->vals) die("out of memory");
+        for (int i = in.b - 1; i >= 0; i--) e->vals[i] = pop();
+        push(mkenumOf(e));
+        break;
+      }
+      case OP_TAGEQ: { Value v = pop(); push(mkint(v.k == V_ENUM && v.i == in.a)); break; }
+      case OP_PAYLOAD: {
+        Value v = pop();
+        if (v.k == V_ENUM && ((VEnum *)v.s)->n > 0) push(((VEnum *)v.s)->vals[0]);
+        else push(mkint(0));
+        break;
+      }
+      case OP_CALLM: {
+        Value argv[65]; int n = in.b;
+        if (n + 1 > 64) die("too many arguments");
+        for (int i = n; i >= 1; i--) argv[i] = pop();
+        argv[0] = pop();
+        const char *ty = NULL;
+        if (argv[0].k == V_REC) ty = ((VRec *)argv[0].s)->type;
+        else if (argv[0].k == V_ENUM) ty = ((VEnum *)argv[0].s)->type;
+        else die("method call on a non-record value");
+        char full[400];
+        snprintf(full, sizeof(full), "%s.%s", ty, names[in.a]);
+        int idx = -1;
+        for (int i = 0; i < nfunc; i++) if (!strcmp(funcnames[i], full)) idx = i;
+        if (idx < 0) die("unknown method");
+        runfunc(idx, n + 1, argv);
+        break;
+      }
+      case OP_DEREF: { Value *p = (Value *)(uintptr_t)asint(pop()); push(*p); break; }
+      case OP_DEREFSET: { Value v = pop(); Value *p = (Value *)(uintptr_t)asint(pop()); *p = v; push(mkint(0)); break; }
+      case OP_ADDR: {
+        int slot = -1;
+        for (int i = 0; i < nlocals; i++) if (locals[i] == in.a) slot = i;
+        if (slot < 0) die("address of unknown local");
+        push(mkint((long long)(intptr_t)&stack[fr->base + slot]));
+        break;
+      }
+      case OP_ADDRG: push(mkint((long long)(intptr_t)&globalsArr[in.a])); break;
+      case OP_ADDRFIELD: {
+        Value base = pop();
+        if (base.k != V_REC) die("field address on a non-record value");
+        VRec *r = (VRec *)base.s;
+        int fi = -1;
+        int ti = findTypeIdx(r->type);
+        if (ti >= 0) for (int i = 0; i < typeReg[ti].nfields; i++)
+          if (!strcmp(typeReg[ti].fields[i], names[in.a])) fi = i;
+        if (fi < 0 || fi >= r->len) die("unknown field");
+        push(mkint((long long)(intptr_t)&r->elems[fi]));
+        break;
+      }
+      case OP_ADDRIDX: {
+        long long idx = asint(pop()); Value base = pop();
+        if (base.k == V_ARR) {
+          VArray *a = (VArray *)base.s;
+          if (idx < 0 || idx >= a->len) die("index out of range");
+          push(mkint((long long)(intptr_t)&a->elems[idx]));
+        } else if (base.k == V_STR) {
+          if (idx < 0 || idx >= (long long)strlen(base.s)) die("string index out of range");
+          push(mkint((long long)(intptr_t)&base.s[idx]));
+        } else die("address-of index requires an array or string");
+        break;
+      }
+      case OP_LOADG: push(globalsArr[in.a]); break;
+      case OP_STOREG: globalsArr[in.a] = pop(); break;
+      case OP_NOT: push(mkint(asint(pop()) ? 0 : 1)); break;
       case OP_POP: pop(); break;
       default: die("bad opcode");
     }
@@ -984,19 +1478,51 @@ int main(int argc, char **argv) {
   loadFile(argv[1]);
   lex();
   Node *prog = program();
+  for (int i = 0; i < prog->nkids; i++)
+    if (prog->kids[i]->k == N_STATIC) gIdxOf(prog->kids[i]->s);
   for (int i = 0; i < prog->nkids; i++) {
     Node *f = prog->kids[i];
+    if (f->k != N_FUNC) continue;
+    int exists = -1;
+    for (int j = 0; j < nfunc; j++) if (!strcmp(funcnames[j], f->s)) exists = j;
+    if (exists >= 0) {
+      if (!f->a) continue;
+      nLocalNames = 0;
+      for (int j = 0; j < f->nkids; j++) addLocalName(f->kids[j]->s);
+      gencode(&funcs[exists], f->a);
+      emit(&funcs[exists], OP_PUSH, constidx(mkint(0)));
+      emit(&funcs[exists], OP_RET, 0);
+      continue;
+    }
     int idx = nfunc++;
     funcnames[idx] = strdup(f->s);
     for (int j = 0; j < f->nkids; j++) funcs[idx].params[funcs[idx].nparams++] = strdup(f->kids[j]->s);
-    gencode(&funcs[idx], f->a);
+    nLocalNames = 0;
+    for (int j = 0; j < f->nkids; j++) addLocalName(f->kids[j]->s);
+    if (f->a) gencode(&funcs[idx], f->a);
     emit(&funcs[idx], OP_PUSH, constidx(mkint(0)));
     emit(&funcs[idx], OP_RET, 0);
+  }
+  int initidx = -1;
+  if (nGNAMES > 0) {
+    initidx = nfunc++;
+    funcnames[initidx] = strdup("__init");
+    nLocalNames = 0;
+    Func *inf = &funcs[initidx];
+    for (int i = 0; i < prog->nkids; i++) {
+      Node *st = prog->kids[i];
+      if (st->k != N_STATIC) continue;
+      genexpr(inf, st->a);
+      emit(inf, OP_STOREG, gIdxOf(st->s));
+    }
+    emit(inf, OP_PUSH, constidx(mkint(0)));
+    emit(inf, OP_RET, 0);
   }
   int mainidx = -1;
   for (int i = 0; i < nfunc; i++) if (!strcmp(funcnames[i], "main")) mainidx = i;
   if (mainidx < 0) die("no main function");
   Value args[1];
+  if (initidx >= 0) runfunc(initidx, 0, args);
   runfunc(mainidx, 0, args);
   printf("\nexit 0\n");
   return 0;

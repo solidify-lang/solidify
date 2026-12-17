@@ -28,7 +28,9 @@ enum {
   R_ALLOC, R_COPY, R_LEN, R_EXIT, R_WRITE,
   R_ARRNEW, R_ARRPUSH, R_IDXGET, R_IDXSET, R_SLICE, R_ITSTARTA, R_ITNEXTA,
   R_BANDI, R_BORI, R_BXORI, R_SHLI, R_SHRI,
-  R_ITEND
+  R_ITEND,
+  R_RECNEW, R_RECPUSH, R_FIELD, R_FIELDSET, R_ENUM, R_TAGEQ, R_PAYLOAD, R_CALLM,
+  R_DEREF, R_DEREFSET, R_ADDR, R_ADDRFIELD, R_ADDRIDX
 };
 
 typedef struct { uint8_t op, a, b, c; uint32_t x; int64_t imm; } RIns;
@@ -36,12 +38,11 @@ typedef struct { RIns *code; int n; int cap; char *name; int argc; } RFunc;
 
 static RFunc rf[256];
 static int nrf;
-static char *rnames[512];
-static int nrnames;
 static char *rstr[512];
 static int nrstr;
 static _Atomic int64_t globals[256];
-static int nglobals;
+static char *gNamesR[256];
+static int nGNamesR;
 
 typedef struct { char *name; int reg; int global; } RBind;
 static RBind rb[512];
@@ -51,12 +52,6 @@ static int curFn;
 static int breakPatch[8192], nBreak, contPatch[8192], nCont;
 
 static void rdie(const char *s) { fprintf(stderr, "rvm: %s\n", s); exit(1); }
-static int rname(const char *s) {
-  for (int i = 0; i < nrnames; i++) if (!strcmp(rnames[i], s)) return i;
-  if (nrnames >= 512) rdie("too many names");
-  rnames[nrnames] = strdup(s);
-  return nrnames++;
-}
 static int rstridx(const char *s) {
   for (int i = 0; i < nrstr; i++) if (!strcmp(rstr[i], s)) return i;
   if (nrstr >= 512) rdie("too many strings");
@@ -140,11 +135,14 @@ static int fusedCondJump(Node *cond) {
 static int globalFor(const char *name) {
   int bi = findbind(name);
   if (bi >= 0 && rb[bi].global) return rb[bi].reg;
-  for (int i = 0; i < nglobals; i++) if (!strcmp(rnames[i], name)) return i;
-  int g = nglobals++;
-  rname(name);
-  bindreg(name, g);
-  rb[nrb - 1].global = 1;
+  for (int i = 0; i < nGNamesR; i++) if (!strcmp(gNamesR[i], name)) {
+    if (bi < 0) { bindreg(name, i); rb[nrb - 1].global = 1; }
+    return i;
+  }
+  if (nGNamesR >= 256) rdie("too many globals");
+  int g = nGNamesR++;
+  gNamesR[g] = strdup(name);
+  if (bi < 0) { bindreg(name, g); rb[nrb - 1].global = 1; }
   return g;
 }
 
@@ -154,7 +152,7 @@ static int revalName(const char *name) {
     if (rb[bi].global) { int r = newreg(); rem(R_LOADG, r, 0, 0, (uint32_t)rb[bi].reg, 0); return r; }
     return rb[bi].reg;
   }
-  for (int i = 0; i < nglobals; i++) if (!strcmp(rnames[i], name)) {
+  for (int i = 0; i < nGNamesR; i++) if (!strcmp(gNamesR[i], name)) {
     int r = newreg(); rem(R_LOADG, r, 0, 0, (uint32_t)i, 0); return r;
   }
   int r = newreg(); rem(R_MOVI, r, 0, 0, 0, 0); return r;
@@ -196,8 +194,42 @@ static int rexpr(Node *n) {
   switch (n->k) {
     case N_NUM: { int r = newreg(); rem(R_MOVI, r, 0, 0, 0, n->n); return r; }
     case N_STR: { int r = newreg(); rem(R_STR, r, 0, 0, (uint32_t)rstridx(n->s), 0); return r; }
-    case N_VAR: return revalName(n->s);
+    case N_VAR: {
+      int tg = findTagIdx(n->s);
+      if (tg >= 0 && tagReg[tg].arity == 0) { int dst = newreg(); rem(R_ENUM, dst, 0, 0, tg, 0); return dst; }
+      return revalName(n->s);
+    }
     case N_UN: {
+      if (!strcmp(n->s, "*")) {
+        int v = rexpr(n->a);
+        int r = newreg();
+        rem(R_DEREF, r, v, 0, 0, 0);
+        return r;
+      }
+      if (!strcmp(n->s, "&")) {
+        if (n->a->k == N_VAR) {
+          int bi = findbind(n->a->s);
+          if (bi >= 0 && rb[bi].global) rdie("address of a global is not supported in register VM");
+          int src = bi >= 0 ? rb[bi].reg : revalName(n->a->s);
+          int dst = newreg();
+          rem(R_ADDR, dst, src, 0, 0, 0);
+          return dst;
+        }
+        if (n->a->k == N_MEMBER) {
+          int base = rexpr(n->a->a);
+          int dst = newreg();
+          rem(R_ADDRFIELD, dst, base, 0, nameidx(n->a->s), 0);
+          return dst;
+        }
+        if (n->a->k == N_INDEX) {
+          int base = rexpr(n->a->a);
+          int idx = rexpr(n->a->b);
+          int dst = newreg();
+          rem(R_ADDRIDX, dst, base, idx, 0, 0);
+          return dst;
+        }
+        rdie("address-of requires a variable, field, or index");
+      }
       int v = rexpr(n->a);
       int r = newreg();
       if (!strcmp(n->s, "-")) rem(R_NEG, r, v, 0, 0, 0);
@@ -316,6 +348,50 @@ static int rexpr(Node *n) {
       if (!strcmp(nm, "$open")) { rexpr(n->kids[0]); rexpr(n->kids[1]); rexpr(n->kids[2]); int r = newreg(); rem(R_MOVI, r, 0, 0, 0, -1); return r; }
       if (!strcmp(nm, "$close")) { rexpr(n->kids[0]); int r = newreg(); rem(R_MOVI, r, 0, 0, 0, 0); return r; }
       if (!strcmp(nm, "$read")) { rexpr(n->kids[0]); rexpr(n->kids[1]); rexpr(n->kids[2]); int r = newreg(); rem(R_MOVI, r, 0, 0, 0, -1); return r; }
+      if (n->a && n->a->k == N_MEMBER && n->a->a && n->a->a->k == N_VAR) {
+        int tg = findTagInType(n->a->a->s, n->s);
+        if (tg >= 0) {
+          int argc2 = n->nkids;
+          if (argc2 > 8) rdie("too many enum payloads");
+          uint64_t pk = 0;
+          for (int i = 0; i < argc2; i++) {
+            int v = rexpr(n->kids[i]);
+            pk |= ((uint64_t)(v & 255)) << (8 * i);
+          }
+          int dst = newreg();
+          rem(R_ENUM, dst, argc2, 0, tg, (int64_t)pk);
+          return dst;
+        }
+        int base = rexpr(n->a->a);
+        int argc2 = n->nkids;
+        if (argc2 > 12) rdie("too many arguments");
+        int temps2[12];
+        for (int i = 0; i < argc2; i++) temps2[i] = rexpr(n->kids[i]);
+        int dest = newreg();
+        uint32_t pkx = 0;
+        uint64_t pk2 = ((uint64_t)(base & 255)) << 56;
+        for (int i = 0; i < argc2; i++) {
+          if (i < 4) pkx |= ((uint32_t)(temps2[i] & 255)) << (8 * i);
+          else pk2 |= ((uint64_t)(temps2[i] & 255)) << (8 * (i - 4));
+        }
+        rem(R_CALLM, nameidx(n->s), argc2, dest, pkx, (int64_t)pk2);
+        return dest;
+      }
+      if (!n->a) {
+        int tg = findTagIdx(n->s);
+        if (tg >= 0) {
+          int argc2 = n->nkids;
+          if (argc2 > 8) rdie("too many enum payloads");
+          uint64_t pk = 0;
+          for (int i = 0; i < argc2; i++) {
+            int v = rexpr(n->kids[i]);
+            pk |= ((uint64_t)(v & 255)) << (8 * i);
+          }
+          int dst = newreg();
+          rem(R_ENUM, dst, argc2, 0, tg, (int64_t)pk);
+          return dst;
+        }
+      }
       int idx = -1;
       for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, nm)) idx = i;
       if (idx < 0) rdie("undefined function");
@@ -368,11 +444,28 @@ static int rexpr(Node *n) {
       return dst;
     }
     case N_MEMBER: {
-      if (strcmp(n->s, "len")) rdie("unsupported member access in register VM");
       int base = rexpr(n->a);
       int dst = newreg();
-      rem(R_LEN, dst, base, 0, 0, 0);
+      if (!strcmp(n->s, "len")) rem(R_LEN, dst, base, 0, 0, 0);
+      else rem(R_FIELD, dst, base, 0, nameidx(n->s), 0);
       return dst;
+    }
+    case N_STRUCTLIT: {
+      int ti = findTypeIdx(n->s);
+      if (ti < 0) { fprintf(stderr, "rvm: unknown type '%s'\n", n->s); exit(1); }
+      int rec = newreg();
+      rem(R_RECNEW, rec, ti, 0, 0, 0);
+      for (int fi = 0; fi < typeReg[ti].nfields; fi++) {
+        Node *found = NULL;
+        for (int k = 0; k < n->nkids; k++) if (!strcmp(n->kids[k]->s, typeReg[ti].fields[fi])) found = n->kids[k];
+        int saved = nextReg;
+        int v;
+        if (found) v = rexpr(found->a);
+        else { v = newreg(); rem(R_MOVI, v, 0, 0, 0, 0); }
+        rem(R_RECPUSH, rec, v, 0, 0, 0);
+        if (v >= saved) nextReg = saved;
+      }
+      return rec;
     }
     default: rdie("unsupported expression");
   }
@@ -523,6 +616,70 @@ static void rstmt(Node *n) {
       }
       return;
     }
+    case N_MATCH: {
+      int subj = rexpr(n->a);
+      int ends[512]; int nends = 0;
+      for (int ai = 0; ai < n->nkids; ai++) {
+        Node *arm = n->kids[ai];
+        int jz = -1;
+        if (strcmp(arm->s, "otherwise")) {
+          int t = newreg();
+          if (arm->s[0] == '#') {
+            rem(R_MOVI, t, 0, 0, 0, arm->n);
+            int e = newreg();
+            rem(R_EQ, e, subj, t, 0, 0);
+            jz = remj(R_JZ, e);
+          } else {
+            int tg = findTagIdx(arm->s);
+            if (tg < 0) rdie("unknown match pattern");
+            rem(R_TAGEQ, t, subj, 0, tg, 0);
+            jz = remj(R_JZ, t);
+          }
+        }
+        if (arm->a) {
+          int pl = newreg();
+          rem(R_PAYLOAD, pl, subj, 0, 0, 0);
+          bindreg(arm->a->s, pl);
+        }
+        rstmt(arm->b);
+        if (nends < 512) ends[nends++] = remj(R_JMP, 0);
+        if (jz >= 0) rpatch(jz, rf[curFn].n);
+      }
+      for (int i = 0; i < nends; i++) rpatch(ends[i], rf[curFn].n);
+      return;
+    }
+    case N_ASSIGNFIELD: {
+      static const int assignROps3[] = {0, R_ADD, R_SUB, R_MUL, R_DIV, R_MOD, R_BAND, R_BOR, R_BXOR, R_SHL, R_SHR};
+      int base = rexpr(n->a->a);
+      if (n->n == 0) {
+        int v = rexpr(n->b);
+        rem(R_FIELDSET, base, v, 0, nameidx(n->a->s), 0);
+      } else {
+        int old = newreg();
+        rem(R_FIELD, old, base, 0, nameidx(n->a->s), 0);
+        int rhs = rexpr(n->b);
+        int out = newreg();
+        rem(assignROps3[n->n], out, old, rhs, 0, 0);
+        rem(R_FIELDSET, base, out, 0, nameidx(n->a->s), 0);
+      }
+      return;
+    }
+    case N_ASSIGNPTR: {
+      static const int assignROps4[] = {0, R_ADD, R_SUB, R_MUL, R_DIV, R_MOD, R_BAND, R_BOR, R_BXOR, R_SHL, R_SHR};
+      int ptr = rexpr(n->a->a);
+      if (n->n == 0) {
+        int v = rexpr(n->b);
+        rem(R_DEREFSET, ptr, v, 0, 0, 0);
+      } else {
+        int old = newreg();
+        rem(R_DEREF, old, ptr, 0, 0, 0);
+        int rhs = rexpr(n->b);
+        int out = newreg();
+        rem(assignROps4[n->n], out, old, rhs, 0, 0);
+        rem(R_DEREFSET, ptr, out, 0, 0, 0);
+      }
+      return;
+    }
     default: rdie("unsupported statement");
   }
 }
@@ -534,6 +691,7 @@ static void compileFunc(Node *f) {
   nextReg = 1 + f->nkids;
   nrb = 0;
   for (int i = 0; i < f->nkids; i++) bindreg(f->kids[i]->s, i + 1);
+  for (int gi = 0; gi < nGNamesR; gi++) { int bi = bindreg(gNamesR[gi], gi); rb[bi].global = 1; }
   rstmt(f->a);
   rem(R_MOVI, 1, 0, 0, 0, 0);
   rem(R_RET, 1, 0, 0, 0, 0);
@@ -551,18 +709,24 @@ static int64_t rv(int r) { return rframes[rnf - 1].regs[r & 255]; }
 static void setrv(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 0; } }
 static void setrvstr(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 1; } }
 static void setrvarr(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 2; } }
+static void setrvrec(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 3; } }
+static void setrvenum(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 4; } }
 static Value regValue(int r) {
   int t = rframes[rnf - 1].type[r & 255];
   int64_t v = rframes[rnf - 1].regs[r & 255];
   Value x;
   if (t == 1) { x.k = V_STR; x.i = 0; x.s = (char *)(uintptr_t)v; }
   else if (t == 2) { x.k = V_ARR; x.i = ((VArray *)(uintptr_t)v)->len; x.s = (char *)(uintptr_t)v; }
+  else if (t == 3) { x.k = V_REC; x.i = ((VRec *)(uintptr_t)v)->len; x.s = (char *)(uintptr_t)v; }
+  else if (t == 4) { x.k = V_ENUM; x.i = ((VEnum *)(uintptr_t)v)->tag; x.s = (char *)(uintptr_t)v; }
   else { x.k = V_INT; x.i = v; x.s = NULL; }
   return x;
 }
 static void setRegValue(int r, Value v) {
   if (v.k == V_STR) setrvstr(r, (int64_t)(intptr_t)v.s);
   else if (v.k == V_ARR) setrvarr(r, (int64_t)(intptr_t)v.s);
+  else if (v.k == V_REC) setrvrec(r, (int64_t)(intptr_t)v.s);
+  else if (v.k == V_ENUM) setrvenum(r, (int64_t)(intptr_t)v.s);
   else setrv(r, v.i);
 }
 
@@ -577,6 +741,27 @@ static void printValueLocked(Value v) {
       printValueLocked(a->elems[i]);
     }
     putchar(']');
+  } else if (v.k == V_REC) {
+    VRec *r = (VRec *)v.s;
+    int ti = findTypeIdx(r->type);
+    printf("%s{", r->type);
+    for (int i = 0; i < r->len; i++) {
+      if (i) fputs(", ", stdout);
+      if (ti >= 0) printf("%s=", typeReg[ti].fields[i]);
+      printValueLocked(r->elems[i]);
+    }
+    putchar('}');
+  } else if (v.k == V_ENUM) {
+    VEnum *e = (VEnum *)v.s;
+    printf("%s", tagReg[e->tag].name);
+    if (e->n > 0) {
+      putchar('(');
+      for (int i = 0; i < e->n; i++) {
+        if (i) fputs(", ", stdout);
+        printValueLocked(e->vals[i]);
+      }
+      putchar(')');
+    }
   } else printf("%" PRId64, (int64_t)v.i);
 }
 static void rprint(int64_t v, int nl, int type) {
@@ -584,6 +769,12 @@ static void rprint(int64_t v, int nl, int type) {
   if (type == 1) fputs((char *)(intptr_t)v, stdout);
   else if (type == 2) {
     Value x; x.k = V_ARR; x.i = ((VArray *)(uintptr_t)v)->len; x.s = (char *)(uintptr_t)v;
+    printValueLocked(x);
+  } else if (type == 3) {
+    Value x; x.k = V_REC; x.i = ((VRec *)(uintptr_t)v)->len; x.s = (char *)(uintptr_t)v;
+    printValueLocked(x);
+  } else if (type == 4) {
+    Value x; x.k = V_ENUM; x.i = ((VEnum *)(uintptr_t)v)->tag; x.s = (char *)(uintptr_t)v;
     printValueLocked(x);
   }
   else printf("%" PRId64, v);
@@ -894,7 +1085,10 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
       case R_COPY: memmove((void *)(uintptr_t)rv(in->a), (void *)(uintptr_t)rv(in->b), (size_t)rv(in->c)); break;
       case R_LEN: {
         int t = rframes[rnf - 1].type[in->b & 255];
-        setrv(in->a, t == 1 ? (int64_t)strlen((char *)(uintptr_t)rv(in->b)) : t == 2 ? ((VArray *)(uintptr_t)rv(in->b))->len : 0);
+        setrv(in->a, t == 1 ? (int64_t)strlen((char *)(uintptr_t)rv(in->b)) :
+                  t == 2 ? ((VArray *)(uintptr_t)rv(in->b))->len :
+                  t == 3 ? ((VRec *)(uintptr_t)rv(in->b))->len :
+                  t == 4 ? ((VEnum *)(uintptr_t)rv(in->b))->n : 0);
         break;
       }
       case R_EXIT: exit((int)rv(in->a));
@@ -975,6 +1169,153 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
         setrv(in->x, 1);
         break;
       }
+      case R_RECNEW: {
+        VRec *r = malloc(sizeof(VRec));
+        if (!r) rdie("out of memory");
+        r->type = typeReg[in->b].name;
+        r->len = 0;
+        r->cap = typeReg[in->b].nfields > 0 ? typeReg[in->b].nfields : 1;
+        r->elems = malloc(sizeof(Value) * (size_t)r->cap);
+        if (!r->elems) rdie("out of memory");
+        setrvrec(in->a, (int64_t)(intptr_t)r);
+        break;
+      }
+      case R_RECPUSH: {
+        VRec *r = (VRec *)(uintptr_t)rv(in->a);
+        if (r->len >= r->cap) {
+          r->cap *= 2;
+          Value *ne = realloc(r->elems, sizeof(Value) * (size_t)r->cap);
+          if (!ne) rdie("out of memory");
+          r->elems = ne;
+        }
+        r->elems[r->len++] = regValue(in->b);
+        break;
+      }
+      case R_FIELD: {
+        if (rframes[rnf - 1].type[in->b & 255] != 3) rdie("field access on a non-record value");
+        VRec *r = (VRec *)(uintptr_t)rv(in->b);
+        int ti = findTypeIdx(r->type);
+        int fi = -1;
+        if (ti >= 0) for (int i = 0; i < typeReg[ti].nfields; i++)
+          if (!strcmp(typeReg[ti].fields[i], names[in->x])) fi = i;
+        if (fi < 0 || fi >= r->len) rdie("unknown field");
+        setRegValue(in->a, r->elems[fi]);
+        break;
+      }
+      case R_FIELDSET: {
+        if (rframes[rnf - 1].type[in->a & 255] != 3) rdie("field assignment on a non-record value");
+        VRec *r = (VRec *)(uintptr_t)rv(in->a);
+        int ti = findTypeIdx(r->type);
+        int fi = -1;
+        if (ti >= 0) for (int i = 0; i < typeReg[ti].nfields; i++)
+          if (!strcmp(typeReg[ti].fields[i], names[in->x])) fi = i;
+        if (fi < 0 || fi >= r->len) rdie("unknown field");
+        r->elems[fi] = regValue(in->b);
+        break;
+      }
+      case R_ENUM: {
+        VEnum *e = malloc(sizeof(VEnum));
+        if (!e) rdie("out of memory");
+        e->type = tagReg[in->x].owner;
+        e->tag = (int)in->x;
+        e->n = in->b;
+        e->vals = malloc(sizeof(Value) * (size_t)(in->b > 0 ? in->b : 1));
+        if (!e->vals) rdie("out of memory");
+        for (int i = 0; i < in->b; i++) {
+          int sr = (int)(((uint64_t)in->imm >> (8 * i)) & 255);
+          e->vals[i] = regValue(sr);
+        }
+        setrvenum(in->a, (int64_t)(intptr_t)e);
+        break;
+      }
+      case R_TAGEQ: {
+        Value v = regValue(in->b);
+        setrv(in->a, v.k == V_ENUM && v.i == (long long)in->x);
+        break;
+      }
+      case R_PAYLOAD: {
+        Value v = regValue(in->b);
+        if (v.k == V_ENUM && ((VEnum *)v.s)->n > 0) setRegValue(in->a, ((VEnum *)v.s)->vals[0]);
+        else setrv(in->a, 0);
+        break;
+      }
+      case R_CALLM: {
+        int base = (int)(((uint64_t)in->imm >> 56) & 255);
+        int64_t margs[13];
+        uint8_t mtypes[13];
+        margs[0] = rv(base);
+        mtypes[0] = rframes[rnf - 1].type[base & 255];
+        for (int i = 0; i < in->b && i < 12; i++) {
+          int sr = i < 4 ? (int)((in->x >> (8 * i)) & 255) : (int)(((uint64_t)in->imm >> (8 * (i - 4))) & 255);
+          margs[i + 1] = rv(sr);
+          mtypes[i + 1] = rframes[rnf - 1].type[sr & 255];
+        }
+        Value self = regValue(base);
+        const char *ty = NULL;
+        if (self.k == V_REC) ty = ((VRec *)self.s)->type;
+        else if (self.k == V_ENUM) ty = ((VEnum *)self.s)->type;
+        else rdie("method call on a non-record value");
+        char full[400];
+        snprintf(full, sizeof(full), "%s.%s", ty, names[in->a]);
+        int idx = -1;
+        for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, full)) idx = i;
+        if (idx < 0) rdie("unknown method");
+        int64_t result = runRFunc(idx, in->b + 1, margs, mtypes);
+        setrv(in->c, result);
+        break;
+      }
+      case R_DEREF: {
+        uint64_t pp = (uint64_t)rv(in->b);
+        if ((pp >> 48) == 1) {
+          int depth = (int)((pp >> 8) & 255);
+          int reg = (int)(pp & 255);
+          if (depth < 0 || depth >= rnf) rdie("dangling local address");
+          rframes[rnf - 1].regs[in->a & 255] = rframes[depth].regs[reg];
+          rframes[rnf - 1].type[in->a & 255] = rframes[depth].type[reg];
+        } else setRegValue(in->a, *(Value *)(uintptr_t)pp);
+        break;
+      }
+      case R_DEREFSET: {
+        uint64_t pp = (uint64_t)rv(in->a);
+        if ((pp >> 48) == 1) {
+          int depth = (int)((pp >> 8) & 255);
+          int reg = (int)(pp & 255);
+          if (depth < 0 || depth >= rnf) rdie("dangling local address");
+          rframes[depth].regs[reg] = rv(in->b);
+          rframes[depth].type[reg] = rframes[rnf - 1].type[in->b & 255];
+        } else *(Value *)(uintptr_t)pp = regValue(in->b);
+        break;
+      }
+      case R_ADDR: {
+        uint64_t tagged = (1ULL << 48) | ((uint64_t)(rnf - 1) << 8) | (uint64_t)(in->b & 255);
+        setrv(in->a, (int64_t)tagged);
+        break;
+      }
+      case R_ADDRFIELD: {
+        if (rframes[rnf - 1].type[in->b & 255] != 3) rdie("field address on a non-record value");
+        VRec *r = (VRec *)(uintptr_t)rv(in->b);
+        int ti = findTypeIdx(r->type);
+        int fi = -1;
+        if (ti >= 0) for (int i = 0; i < typeReg[ti].nfields; i++)
+          if (!strcmp(typeReg[ti].fields[i], names[in->x])) fi = i;
+        if (fi < 0 || fi >= r->len) rdie("unknown field");
+        setrv(in->a, (int64_t)(intptr_t)&r->elems[fi]);
+        break;
+      }
+      case R_ADDRIDX: {
+        int bt = rframes[rnf - 1].type[in->b & 255];
+        int64_t idx = rv(in->c);
+        if (bt == 2) {
+          VArray *a = (VArray *)(uintptr_t)rv(in->b);
+          if (idx < 0 || idx >= a->len) rdie("index out of range");
+          setrv(in->a, (int64_t)(intptr_t)&a->elems[idx]);
+        } else if (bt == 1) {
+          char *str = (char *)(uintptr_t)rv(in->b);
+          if (idx < 0 || idx >= (int64_t)strlen(str)) rdie("string index out of range");
+          setrv(in->a, (int64_t)(intptr_t)&str[idx]);
+        } else rdie("address-of index requires an array or string");
+        break;
+      }
       case R_LOADG: setrv(in->a, atomic_load(&globals[in->x])); break;
       case R_STOREG: atomic_store(&globals[in->x], rv(in->a)); break;
       default: rdie("bad opcode");
@@ -988,14 +1329,36 @@ int main(int argc, char **argv) {
   loadFile(argv[1]);
   lex();
   Node *prog = program();
+  for (int i = 0; i < prog->nkids; i++)
+    if (prog->kids[i]->k == N_STATIC) globalFor(prog->kids[i]->s);
   for (int i = 0; i < prog->nkids; i++) {
     Node *d = prog->kids[i];
     if (d->k == N_FUNC) compileFunc(d);
+  }
+  int initIdx = -1;
+  if (nGNamesR > 0) {
+    curFn = nrf++;
+    rf[curFn].name = strdup("__init");
+    rf[curFn].argc = 0;
+    nextReg = 1;
+    nrb = 0;
+    for (int gi = 0; gi < nGNamesR; gi++) { int bi = bindreg(gNamesR[gi], gi); rb[bi].global = 1; }
+    for (int i = 0; i < prog->nkids; i++) {
+      Node *st = prog->kids[i];
+      if (st->k != N_STATIC) continue;
+      int v = rexpr(st->a);
+      rstoreName(st->s, v);
+    }
+    rem(R_MOVI, 1, 0, 0, 0, 0);
+    rem(R_RET, 1, 0, 0, 0, 0);
+    rem(R_HALT, 0, 0, 0, 0, 0);
+    initIdx = curFn;
   }
   int mainIdx = -1;
   for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, "main")) mainIdx = i;
   if (mainIdx < 0) rdie("no main function");
   poolStart();
+  if (initIdx >= 0) runRFunc(initIdx, 0, NULL, NULL);
   runRFunc(mainIdx, 0, NULL, NULL);
   poolStop();
   if (getenv("RVM_DEBUG_POOL")) fprintf(stderr, "pool: spawned=%ld helped=%ld workers=%d\n", atomic_load(&nSpawn), atomic_load(&nHelp), nworkers);
