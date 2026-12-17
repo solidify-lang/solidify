@@ -195,6 +195,11 @@ static int rexpr(Node *n) {
     case N_NUM: { int r = newreg(); rem(R_MOVI, r, 0, 0, 0, n->n); return r; }
     case N_STR: { int r = newreg(); rem(R_STR, r, 0, 0, (uint32_t)rstridx(n->s), 0); return r; }
     case N_VAR: {
+      if (!strcmp(n->s, "true") || !strcmp(n->s, "false")) {
+        int dst = newreg();
+        rem(R_MOVI, dst, 0, 0, 0, !strcmp(n->s, "true") ? 1 : 0);
+        return dst;
+      }
       int tg = findTagIdx(n->s);
       if (tg >= 0 && tagReg[tg].arity == 0) { int dst = newreg(); rem(R_ENUM, dst, 0, 0, tg, 0); return dst; }
       return revalName(n->s);
@@ -1329,6 +1334,7 @@ int main(int argc, char **argv) {
   loadFile(argv[1]);
   lex();
   Node *prog = program();
+  checkProgram(prog);
   for (int i = 0; i < prog->nkids; i++)
     if (prog->kids[i]->k == N_STATIC) globalFor(prog->kids[i]->s);
   for (int i = 0; i < prog->nkids; i++) {

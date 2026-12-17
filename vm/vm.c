@@ -193,6 +193,17 @@ typedef enum { N_PROG, N_FUNC, N_BLOCK, N_LET, N_RET, N_IF, N_WHILE, N_FOR,
   N_ARRAYLIT, N_INDEX, N_MEMBER, N_ASSIGNIDX,
   N_STRUCTLIT, N_MATCH, N_MATCHARM, N_STATIC, N_ASSIGNFIELD, N_ASSIGNPTR } NodeKind;
 
+typedef enum {
+  TY_NONE = 0, TY_INT, TY_FLOAT, TY_STR, TY_VOID,
+  TY_ARRAY, TY_PTR, TY_RECORD, TY_ENUM, TY_ANY
+} TyKind;
+typedef struct Type Type;
+struct Type {
+  TyKind kind;
+  char name[64];
+  Type *elem;
+};
+
 typedef struct Node Node;
 struct Node {
   NodeKind k;
@@ -201,10 +212,14 @@ struct Node {
   Node *a, *b, *c;
   Node *kids[512];
   int nkids;
+  Type *type;
+  int pos;
 };
 
 static Node *newnode(NodeKind k) {
-  Node *p = calloc(1, sizeof(Node)); p->k = k; return p;
+  Node *p = calloc(1, sizeof(Node)); p->k = k;
+  p->pos = tp > 0 ? toks[tp - 1].pos : 0;
+  return p;
 }
 static void addkid(Node *p, Node *k) { if (p->nkids >= 512) die("too many child nodes"); p->kids[p->nkids++] = k; }
 
@@ -366,6 +381,56 @@ static Node *tryAssign(void) {
   return p;
 }
 
+static Type *typeNew(TyKind k) { Type *t = calloc(1, sizeof(Type)); if (!t) die("out of memory"); t->kind = k; return t; }
+static TyKind scalarKindOf(const char *n) {
+  if (!strcmp(n, "str")) return TY_STR;
+  if (!strcmp(n, "void")) return TY_VOID;
+  if (!strcmp(n, "f32") || !strcmp(n, "f64")) return TY_FLOAT;
+  static const char *ints[] = {"int","uint","u8","u16","u32","u64","u128","usize","i8","i16","i32","i64","i128","isize","bool","byte","char",NULL};
+  for (int i = 0; ints[i]; i++) if (!strcmp(n, ints[i])) return TY_INT;
+  return TY_NONE;
+}
+static Type *parseType(void) {
+  if (eat("const")) { /* qualifier consumed */ }
+  if (at("*")) {
+    tp++;
+    Type *t = typeNew(TY_PTR);
+    if (eat("const")) {}
+    t->elem = parseType();
+    return t;
+  }
+  if (at("[")) {
+    tp++;
+    if (eat("]")) {
+      Type *t = typeNew(TY_ARRAY);
+      if (eat("const")) {}
+      t->elem = parseType();
+      return t;
+    }
+    while (!at("]") && cur()->k != TK_EOF) tp++;
+    expect("]");
+    if (eat("const")) {}
+    Type *t = typeNew(TY_ARRAY);
+    t->elem = parseType();
+    return t;
+  }
+  if (eat("any")) {
+    Type *t = typeNew(TY_ANY);
+    if (cur()->k == TK_ID) tp++;
+    return t;
+  }
+  if (cur()->k == TK_ID) {
+    int len = (int)strlen(cur()->s); if (len > 63) len = 63;
+    Type *t = typeNew(TY_RECORD);
+    if (len) { memcpy(t->name, cur()->s, len); t->name[len] = 0; }
+    TyKind sk = scalarKindOf(t->name);
+    if (sk != TY_NONE) t->kind = sk;
+    tp++;
+    return t;
+  }
+  return typeNew(TY_NONE);
+}
+
 static Node *block(void);
 static Node *parseIfRest(void) {
   Node *s = newnode(N_IF);
@@ -386,7 +451,7 @@ static Node *block(void) {
     if (eat("let")) {
       eat("mut");
       s = newnode(N_LET); strcpy(s->s, cur()->s); tp++;
-      if (eat(":")) { while (!at("=") && cur()->k != TK_EOF) tp++; }
+      if (eat(":")) s->type = parseType();
       expect("="); s->a = expr(); expect(";");
     } else if (eat("return")) {
       s = newnode(N_RET);
@@ -517,10 +582,10 @@ static Node *foldExpr(Node *n) {
   return n;
 }
 
-typedef struct { char *name; char **fields; int nfields; } TypeInfo;
+typedef struct { char *name; char **fields; Type **fieldTypes; int nfields; } TypeInfo;
 static TypeInfo typeReg[256];
 static int nTypeReg;
-typedef struct { char *name; char *owner; int id; int arity; } TagInfo;
+typedef struct { char *name; char *owner; int id; int arity; Type **payloadTypes; } TagInfo;
 static TagInfo tagReg[512];
 static int nTagReg;
 
@@ -528,14 +593,15 @@ static int findTypeIdx(const char *n) {
   for (int i = 0; i < nTypeReg; i++) if (!strcmp(typeReg[i].name, n)) return i;
   return -1;
 }
-static void regType(const char *name, char **fields, int nf) {
+static void regType(const char *name, char **fields, Type **fieldTypes, int nf) {
   if (findTypeIdx(name) >= 0 || nTypeReg >= 256) return;
   TypeInfo *t = &typeReg[nTypeReg++];
   t->name = strdup(name);
   t->nfields = nf;
   t->fields = malloc(sizeof(char *) * (size_t)(nf > 0 ? nf : 1));
-  if (!t->fields) die("out of memory");
-  for (int i = 0; i < nf; i++) t->fields[i] = fields[i];
+  t->fieldTypes = malloc(sizeof(Type *) * (size_t)(nf > 0 ? nf : 1));
+  if (!t->fields || !t->fieldTypes) die("out of memory");
+  for (int i = 0; i < nf; i++) { t->fields[i] = fields[i]; t->fieldTypes[i] = fieldTypes ? fieldTypes[i] : NULL; }
 }
 static int findTagIdx(const char *n) {
   for (int i = 0; i < nTagReg; i++) if (!strcmp(tagReg[i].name, n)) return i;
@@ -546,7 +612,7 @@ static int findTagInType(const char *owner, const char *n) {
     if (!strcmp(tagReg[i].name, n) && !strcmp(tagReg[i].owner, owner)) return i;
   return -1;
 }
-static void regTag(const char *name, const char *owner, int arity) {
+static void regTag(const char *name, const char *owner, int arity, Type **payloadTypes) {
   if (nTagReg >= 512) die("too many enum variants");
   int id = 0;
   for (int i = 0; i < nTagReg; i++) if (!strcmp(tagReg[i].owner, owner)) id++;
@@ -555,15 +621,9 @@ static void regTag(const char *name, const char *owner, int arity) {
   t->owner = strdup(owner);
   t->id = id;
   t->arity = arity;
-}
-static void skipTypeUntil(const char *a, const char *b) {
-  int depth = 0;
-  while (cur()->k != TK_EOF) {
-    if (depth == 0 && (!strcmp(cur()->s, a) || (b && !strcmp(cur()->s, b)))) break;
-    if (at("[") || at("(")) depth++;
-    else if (at("]") || at(")")) { if (!depth) break; depth--; }
-    tp++;
-  }
+  t->payloadTypes = malloc(sizeof(Type *) * (size_t)(arity > 0 ? arity : 1));
+  if (!t->payloadTypes) die("out of memory");
+  for (int i = 0; i < arity; i++) t->payloadTypes[i] = payloadTypes ? payloadTypes[i] : NULL;
 }
 static void skipBraces(void) {
   expect("{");
@@ -587,12 +647,12 @@ static Node *parseFuncRest(const char *prefix) {
   expect("(");
   while (!at(")") && cur()->k != TK_EOF) {
     Node *par = newnode(N_VAR); strcpy(par->s, cur()->s); tp++;
-    if (eat(":")) skipTypeUntil(",", ")");
+    if (eat(":")) par->type = parseType();
     addkid(f, par);
     if (!eat(",")) break;
   }
   expect(")");
-  if (eat("->")) { while (!at("{") && !at(";") && cur()->k != TK_EOF) tp++; }
+  if (eat("->")) f->type = parseType();
   if (eat(";")) f->a = NULL;
   else f->a = block();
   return f;
@@ -604,35 +664,37 @@ static void parseTypeDecl(void) {
   expect("=");
   if (at("{")) {
     tp++;
-    char *fields[64]; int nf = 0;
+    char *fields[64]; Type *ftypes[64]; int nf = 0;
     while (!at("}") && cur()->k != TK_EOF) {
       eat("export");
       char fname[200]; strcpy(fname, cur()->s); tp++;
       expect(":");
-      skipTypeUntil(",", "}");
-      if (nf < 64) fields[nf++] = strdup(fname);
+      Type *ft = parseType();
+      if (nf < 64) { fields[nf] = strdup(fname); ftypes[nf] = ft; nf++; }
       if (!eat(",")) break;
     }
     expect("}");
     eat(";");
-    regType(tname, fields, nf);
+    regType(tname, fields, ftypes, nf);
   } else if (eat("enum")) {
-    regType(tname, NULL, 0);
+    regType(tname, NULL, NULL, 0);
     expect("{");
     while (!at("}") && cur()->k != TK_EOF) {
       char tag[200]; strcpy(tag, cur()->s); tp++;
       int arity = 0;
+      Type *ptypes[16];
       if (eat("(")) {
         while (!at(")") && cur()->k != TK_EOF) {
           tp++;
           expect(":");
-          skipTypeUntil(",", ")");
+          Type *pt = parseType();
+          if (arity < 16) ptypes[arity] = pt;
           arity++;
           if (!eat(",")) break;
         }
         expect(")");
       }
-      regTag(tag, tname, arity);
+      regTag(tag, tname, arity, ptypes);
       if (!eat(",")) break;
     }
     expect("}");
@@ -640,26 +702,26 @@ static void parseTypeDecl(void) {
   } else {
     while (!at(";") && cur()->k != TK_EOF) tp++;
     eat(";");
-    regType(tname, NULL, 0);
+    regType(tname, NULL, NULL, 0);
   }
 }
 static void parseClassDecl(Node *prog) {
   tp++;
   char cname[200]; strcpy(cname, cur()->s); tp++;
   expect("{");
-  char *fields[64]; int nf = 0;
+  char *fields[64]; Type *ftypes[64]; int nf = 0;
   while (!at("}") && cur()->k != TK_EOF) {
     if (at("func")) { tp++; addkid(prog, parseFuncRest(cname)); continue; }
     eat("export");
     char fname[200]; strcpy(fname, cur()->s); tp++;
     expect(":");
-    skipTypeUntil(";", ",");
-    if (nf < 64) fields[nf++] = strdup(fname);
+    Type *ft = parseType();
+    if (nf < 64) { fields[nf] = strdup(fname); ftypes[nf] = ft; nf++; }
     eat(";"); eat(",");
   }
   expect("}");
   eat(";");
-  regType(cname, fields, nf);
+  regType(cname, fields, ftypes, nf);
 }
 static void parseImplDecl(Node *prog) {
   tp++;
@@ -678,7 +740,7 @@ static void parseStaticDecl(Node *prog) {
   eat("mut");
   Node *st = newnode(N_STATIC);
   strcpy(st->s, cur()->s); tp++;
-  if (eat(":")) skipTypeUntil("=", NULL);
+  if (eat(":")) st->type = parseType();
   expect("=");
   st->a = expr();
   expect(";");
@@ -708,6 +770,575 @@ static Node *program(void) {
   }
   foldExpr(p);
   return p;
+}
+
+/* ---- strong type checker ------------------------------------------------ */
+
+typedef struct { const char *name; Type *ty; } CB;
+#define TCHK_SCOPE 64
+#define TCHK_VARS 1024
+static CB tscope[TCHK_SCOPE][TCHK_VARS];
+static int tscopeN[TCHK_SCOPE];
+static int tdepth;
+
+typedef struct { Type **params; int nparams; Type *ret; } CSig;
+typedef struct { char *name; CSig sig; } CFunc;
+static CFunc tfuncs[1024];
+static int ntfuncs;
+typedef struct { char *name; Type *ty; } CGlob;
+static CGlob tglobs[256];
+static int ntglobs;
+
+static int nTypeErr;
+static Type *curRetType;
+
+static void pushScope(void) { if (tdepth < TCHK_SCOPE) { tscopeN[tdepth] = 0; tdepth++; } }
+static void popScope(void) { if (tdepth > 0) tdepth--; }
+static void bindVar(const char *name, Type *ty) {
+  if (tdepth > 0 && tdepth <= TCHK_SCOPE && tscopeN[tdepth - 1] < TCHK_VARS) {
+    tscope[tdepth - 1][tscopeN[tdepth - 1]].name = name;
+    tscope[tdepth - 1][tscopeN[tdepth - 1]].ty = ty;
+    tscopeN[tdepth - 1]++;
+  }
+}
+static Type *lookupVar(const char *name) {
+  for (int i = tdepth - 1; i >= 0; i--)
+    for (int j = 0; j < tscopeN[i]; j++)
+      if (!strcmp(tscope[i][j].name, name)) return tscope[i][j].ty;
+  for (int i = 0; i < ntglobs; i++) if (!strcmp(tglobs[i].name, name)) return tglobs[i].ty;
+  return NULL;
+}
+static Type *lookupFuncRet(const char *name, int *nparams, Type ***params, int *found) {
+  for (int i = 0; i < ntfuncs; i++) if (!strcmp(tfuncs[i].name, name)) {
+    if (nparams) *nparams = tfuncs[i].sig.nparams;
+    if (params) *params = tfuncs[i].sig.params;
+    if (found) *found = 1;
+    return tfuncs[i].sig.ret;
+  }
+  if (found) *found = 0;
+  return NULL;
+}
+
+static int tyIsDyn(Type *t) { return !t || t->kind == TY_NONE || t->kind == TY_ANY; }
+static int tyIsInt(Type *t) { return t && t->kind == TY_INT; }
+static int tyIsFloat(Type *t) { return t && t->kind == TY_FLOAT; }
+static int tyIsStr(Type *t) { return t && t->kind == TY_STR; }
+static int tyIsNumeric(Type *t) { return tyIsInt(t) || tyIsFloat(t); }
+static TyKind resolveKind(Type *t) {
+  if (!t) return TY_NONE;
+  if (t->kind == TY_RECORD) {
+    for (int i = 0; i < nTagReg; i++) if (!strcmp(tagReg[i].owner, t->name)) return TY_ENUM;
+    if (findTypeIdx(t->name) >= 0) return TY_RECORD;
+    return TY_NONE;
+  }
+  return t->kind;
+}
+static const char *tyName(Type *t) {
+  if (!t) return "unknown";
+  if (t->name[0]) return t->name;
+  switch (t->kind) {
+    case TY_INT: return "int"; case TY_FLOAT: return "float"; case TY_STR: return "str";
+    case TY_VOID: return "void"; case TY_ARRAY: return "array"; case TY_PTR: return "pointer";
+    case TY_RECORD: case TY_ENUM: return "record"; case TY_ANY: return "any";
+    default: return "unknown";
+  }
+}
+static int tyAssignable(Type *dst, Type *src, Node *srcNode) {
+  if (tyIsDyn(dst) || tyIsDyn(src)) return 1;
+  TyKind dk = resolveKind(dst), sk = resolveKind(src);
+  if (dk == sk) {
+    if (dk == TY_ARRAY || dk == TY_PTR) {
+      if (tyIsDyn(dst->elem) || tyIsDyn(src->elem)) return 1;
+      return tyAssignable(dst->elem, src->elem, srcNode);
+    }
+    if (dk == TY_RECORD || dk == TY_ENUM) return !strcmp(dst->name, src->name);
+    return 1;
+  }
+  if (dk == TY_ARRAY && sk == TY_STR) return tyIsDyn(dst->elem) || tyIsInt(dst->elem);
+  if (dk == TY_STR && sk == TY_ARRAY) return tyIsDyn(src->elem) || tyIsInt(src->elem);
+  if (dk == TY_PTR && sk == TY_STR) return tyIsDyn(dst->elem) || tyIsInt(dst->elem);
+  if (dk == TY_PTR && sk == TY_ARRAY && (tyIsDyn(dst->elem) || tyIsInt(dst->elem))) return 1;
+  if (dk == TY_ARRAY && sk == TY_PTR && (tyIsDyn(src->elem) || tyIsInt(src->elem))) return 1;
+  if (dk == TY_PTR && sk == TY_RECORD && dst->elem &&
+      (resolveKind(dst->elem) == TY_RECORD || resolveKind(dst->elem) == TY_ENUM) &&
+      dst->elem->name[0] && src->name[0] && !strcmp(dst->elem->name, src->name)) return 1;
+  if (dk == TY_PTR && sk == TY_INT && srcNode && srcNode->k == N_NUM && srcNode->n == 0) return 1;
+  return 0;
+}
+static void typeErr(Node *n, const char *msg) {
+  nTypeErr++;
+  int ln, cl;
+  if (n) tokLineCol(n->pos, &ln, &cl); else { ln = 1; cl = 1; }
+  fprintf(stderr, "%s:%d:%d: type error: %s\n", curFile, ln, cl, msg);
+}
+static void typeErr2(Node *n, const char *what, Type *got, const char *want) {
+  nTypeErr++;
+  int ln, cl;
+  if (n) tokLineCol(n->pos, &ln, &cl); else { ln = 1; cl = 1; }
+  fprintf(stderr, "%s:%d:%d: type error: %s has type %s, %s required\n", curFile, ln, cl, what, tyName(got), want);
+}
+
+static Type *checkExpr(Node *n);
+static void checkStmt(Node *n);
+
+static Type *enumTypeOf(const char *owner) {
+  Type *et = typeNew(TY_ENUM);
+  int ol = (int)strlen(owner); if (ol > 63) ol = 63;
+  if (ol) { memcpy(et->name, owner, ol); et->name[ol] = 0; }
+  return et;
+}
+static Type *namedType(TyKind k, const char *nm) {
+  Type *t = typeNew(k);
+  int ol = (int)strlen(nm); if (ol > 63) ol = 63;
+  if (ol) { memcpy(t->name, nm, ol); t->name[ol] = 0; }
+  return t;
+}
+static void checkArgsAgainst(Node *n, Type **pars, int npar, int offset) {
+  for (int i = 0; i < n->nkids; i++) {
+    Type *at = checkExpr(n->kids[i]);
+    int pi = i + offset;
+    if (pars && pi >= 0 && pi < npar && !tyIsDyn(pars[pi]) && !tyAssignable(pars[pi], at, n->kids[i]))
+      typeErr2(n->kids[i], "argument", at, tyName(pars[pi]));
+  }
+}
+static Type *checkCall(Node *n) {
+  const char *nm = n->s;
+  if (nm[0] == '$') return typeNew(TY_NONE);
+  if (n->a && n->a->k == N_MEMBER && n->a->a) {
+    Node *recv = n->a->a;
+    const char *owner = (recv->k == N_VAR) ? recv->s : NULL;
+    const char *mname = n->a->s;
+    if (owner) {
+      int tg = findTagInType(owner, mname);
+      if (tg >= 0) {
+        if (tagReg[tg].arity != n->nkids) {
+          char buf[160];
+          snprintf(buf, sizeof(buf), "enum %s.%s expects %d payload(s), got %d", owner, mname, tagReg[tg].arity, n->nkids);
+          typeErr(n, buf);
+        }
+        for (int i = 0; i < n->nkids; i++) {
+          Type *at = checkExpr(n->kids[i]);
+          if (tagReg[tg].payloadTypes && i < tagReg[tg].arity &&
+              !tyIsDyn(tagReg[tg].payloadTypes[i]) && !tyAssignable(tagReg[tg].payloadTypes[i], at, n->kids[i]))
+            typeErr2(n->kids[i], "payload", at, tyName(tagReg[tg].payloadTypes[i]));
+        }
+        return enumTypeOf(owner);
+      }
+    }
+    Type *rt = checkExpr(recv);
+    const char *rname = (resolveKind(rt) == TY_RECORD) ? rt->name : owner;
+    char full[400];
+    if (resolveKind(rt) == TY_RECORD) snprintf(full, sizeof(full), "%s.%s", rt->name, mname);
+    else snprintf(full, sizeof(full), "%s", mname);
+    int npar = 0, found = 0; Type **pars = NULL;
+    Type *ret = lookupFuncRet(full, &npar, &pars, &found);
+    if (!found) {
+      for (int i = 0; i < n->nkids; i++) checkExpr(n->kids[i]);
+      return typeNew(TY_NONE);
+    }
+    int hasSelf = 0;
+    if (npar > 0 && pars && pars[0] && (pars[0]->kind == TY_PTR || pars[0]->kind == TY_RECORD)) {
+      Type *p0 = pars[0];
+      const char *en = (p0->kind == TY_PTR && p0->elem) ? p0->elem->name : p0->name;
+      if (en[0] && rname && !strcmp(en, rname)) hasSelf = 1;
+    }
+    int want = hasSelf ? npar - 1 : npar;
+    if (n->nkids != want) {
+      char buf[160];
+      snprintf(buf, sizeof(buf), "method %s expects %d argument(s), got %d", mname, want, n->nkids);
+      typeErr(n, buf);
+    }
+    checkArgsAgainst(n, pars, npar, hasSelf ? 1 : 0);
+    return ret ? ret : typeNew(TY_NONE);
+  }
+  int npar = 0, found = 0; Type **pars = NULL;
+  Type *ret = lookupFuncRet(nm, &npar, &pars, &found);
+  if (!found) {
+    int tg = findTagIdx(nm);
+    if (tg >= 0) {
+      if (tagReg[tg].arity != n->nkids) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "enum variant %s expects %d payload(s), got %d", nm, tagReg[tg].arity, n->nkids);
+        typeErr(n, buf);
+      }
+      for (int i = 0; i < n->nkids; i++) {
+        Type *at = checkExpr(n->kids[i]);
+        if (tagReg[tg].payloadTypes && i < tagReg[tg].arity &&
+            !tyIsDyn(tagReg[tg].payloadTypes[i]) && !tyAssignable(tagReg[tg].payloadTypes[i], at, n->kids[i]))
+          typeErr2(n->kids[i], "payload", at, tyName(tagReg[tg].payloadTypes[i]));
+      }
+      return enumTypeOf(tagReg[tg].owner);
+    }
+    for (int i = 0; i < n->nkids; i++) checkExpr(n->kids[i]);
+    return typeNew(TY_NONE);
+  }
+  if (n->nkids != npar) {
+    char buf[160];
+    snprintf(buf, sizeof(buf), "function %s expects %d argument(s), got %d", nm, npar, n->nkids);
+    typeErr(n, buf);
+  }
+  checkArgsAgainst(n, pars, npar, 0);
+  return ret ? ret : typeNew(TY_NONE);
+}
+
+static Type *checkExpr(Node *n) {
+  if (!n) return typeNew(TY_NONE);
+  switch (n->k) {
+    case N_NUM: { Type *t = typeNew(TY_INT); memcpy(t->name, "int", 4); return t; }
+    case N_STR: { Type *t = typeNew(TY_STR); memcpy(t->name, "str", 4); return t; }
+    case N_VAR: {
+      if (!strcmp(n->s, "true") || !strcmp(n->s, "false")) { Type *t = typeNew(TY_INT); memcpy(t->name, "bool", 5); return t; }
+      Type *v = lookupVar(n->s);
+      if (v) return v;
+      int tg = findTagIdx(n->s);
+      if (tg >= 0) {
+        Type *et = typeNew(TY_ENUM);
+        int ol = (int)strlen(tagReg[tg].owner); if (ol > 63) ol = 63;
+        memcpy(et->name, tagReg[tg].owner, ol); et->name[ol] = 0;
+        return et;
+      }
+      if (findTypeIdx(n->s) >= 0) return namedType(TY_RECORD, n->s);
+      for (int gi = 0; gi < nTagReg; gi++) if (!strcmp(tagReg[gi].owner, n->s)) return enumTypeOf(n->s);
+      { char buf[220]; snprintf(buf, sizeof(buf), "undefined value '%s'", n->s); typeErr(n, buf); }
+      return typeNew(TY_NONE);
+    }
+    case N_BIN: {
+      const char *op = n->s;
+      Type *l = checkExpr(n->a), *r = checkExpr(n->b);
+      if (!strcmp(op, "&&") || !strcmp(op, "||")) {
+        if (!tyIsDyn(l) && !tyIsInt(l) && !tyIsFloat(l)) typeErr2(n->a, "operand", l, "int");
+        if (!tyIsDyn(r) && !tyIsInt(r) && !tyIsFloat(r)) typeErr2(n->b, "operand", r, "int");
+        Type *t = typeNew(TY_INT); memcpy(t->name, "bool", 5); return t;
+      }
+      if (!strcmp(op, "==") || !strcmp(op, "!=") || !strcmp(op, "<") || !strcmp(op, "<=") || !strcmp(op, ">") || !strcmp(op, ">=")) {
+        TyKind lk = resolveKind(l), rk = resolveKind(r);
+        int ok = tyIsDyn(l) || tyIsDyn(r) || lk == rk || (tyIsNumeric(l) && tyIsNumeric(r));
+        if (!ok) { char buf[120]; snprintf(buf, sizeof(buf), "cannot compare %s with %s", tyName(l), tyName(r)); typeErr(n, buf); }
+        Type *t = typeNew(TY_INT); memcpy(t->name, "bool", 5); return t;
+      }
+      if (!strcmp(op, "+") && tyIsStr(l) && tyIsStr(r)) { Type *t = typeNew(TY_STR); memcpy(t->name, "str", 4); return t; }
+      if (!strcmp(op, "+") || !strcmp(op, "-")) {
+        if ((resolveKind(l) == TY_PTR || resolveKind(l) == TY_ARRAY) && tyIsInt(r)) return l;
+        if (tyIsInt(l) && (resolveKind(r) == TY_PTR || resolveKind(r) == TY_ARRAY)) return r;
+      }
+      if (!tyIsDyn(l) && !tyIsNumeric(l)) typeErr2(n->a, "operand", l, "number");
+      if (!tyIsDyn(r) && !tyIsNumeric(r)) typeErr2(n->b, "operand", r, "number");
+      Type *t = typeNew((tyIsFloat(l) || tyIsFloat(r)) ? TY_FLOAT : TY_INT);
+      return t;
+    }
+    case N_UN: {
+      Type *v = checkExpr(n->a);
+      if (!strcmp(n->s, "*")) {
+        if (resolveKind(v) == TY_PTR) return v->elem ? v->elem : typeNew(TY_NONE);
+        if (!tyIsDyn(v)) typeErr2(n->a, "operand", v, "pointer");
+        return typeNew(TY_NONE);
+      }
+      if (!strcmp(n->s, "&")) { Type *t = typeNew(TY_PTR); t->elem = v; return t; }
+      if (!tyIsDyn(v) && !tyIsNumeric(v) && strcmp(n->s, "not") && strcmp(n->s, "~"))
+        typeErr2(n->a, "operand", v, "number");
+      return v ? v : typeNew(TY_NONE);
+    }
+    case N_CALL: return checkCall(n);
+    case N_MEMBER: {
+      Type *base = checkExpr(n->a);
+      if (!strcmp(n->s, "len")) {
+        TyKind bk = resolveKind(base);
+        if (bk == TY_ARRAY || bk == TY_STR || bk == TY_PTR || tyIsDyn(base)) { Type *t = typeNew(TY_INT); memcpy(t->name, "int", 4); return t; }
+        typeErr2(n->a, "operand", base, "array, string, or pointer");
+        return typeNew(TY_INT);
+      }
+      if (resolveKind(base) == TY_PTR && base->elem) base = base->elem;
+      if (resolveKind(base) == TY_ENUM) { typeErr2(n->a, "operand", base, "record (enums have no fields)"); return typeNew(TY_NONE); }
+      if (resolveKind(base) != TY_RECORD) {
+        if (!tyIsDyn(base)) typeErr2(n->a, "operand", base, "record");
+        return typeNew(TY_NONE);
+      }
+      int ti = findTypeIdx(base->name);
+      if (ti >= 0) {
+        for (int i = 0; i < typeReg[ti].nfields; i++)
+          if (!strcmp(typeReg[ti].fields[i], n->s))
+            return typeReg[ti].fieldTypes[i] ? typeReg[ti].fieldTypes[i] : typeNew(TY_NONE);
+        typeErr(n, "unknown field");
+      }
+      return typeNew(TY_NONE);
+    }
+    case N_INDEX: {
+      Type *base = checkExpr(n->a);
+      if (n->b && n->b->k == N_BIN && !strcmp(n->b->s, "..")) {
+        Type *lo = checkExpr(n->b->a), *hi = checkExpr(n->b->b);
+        if (!tyIsDyn(lo) && !tyIsInt(lo)) typeErr2(n->b->a, "slice bound", lo, "int");
+        if (!tyIsDyn(hi) && !tyIsInt(hi)) typeErr2(n->b->b, "slice bound", hi, "int");
+        TyKind bk = resolveKind(base);
+        if (bk == TY_STR) { Type *t = typeNew(TY_STR); memcpy(t->name, "str", 4); return t; }
+        if (bk == TY_ARRAY || bk == TY_PTR || tyIsDyn(base)) {
+          Type *t = typeNew(TY_ARRAY);
+          t->elem = (bk == TY_ARRAY || bk == TY_PTR) && base->elem ? base->elem : typeNew(TY_NONE);
+          return t;
+        }
+        typeErr2(n->a, "operand", base, "array or string");
+        return typeNew(TY_NONE);
+      }
+      Type *idx = checkExpr(n->b);
+      if (!tyIsDyn(idx) && !tyIsInt(idx)) typeErr2(n->b, "index", idx, "int");
+      TyKind bk = resolveKind(base);
+      if (bk == TY_ARRAY) return base->elem ? base->elem : typeNew(TY_NONE);
+      if (bk == TY_STR) { Type *t = typeNew(TY_INT); memcpy(t->name, "byte", 5); return t; }
+      if (bk == TY_PTR) return base->elem ? base->elem : typeNew(TY_NONE);
+      if (!tyIsDyn(base)) typeErr2(n->a, "operand", base, "array, string, or pointer");
+      return typeNew(TY_NONE);
+    }
+    case N_ARRAYLIT: {
+      Type *et = NULL;
+      for (int i = 0; i < n->nkids; i++) {
+        Type *kt = checkExpr(n->kids[i]);
+        if (!et) et = kt;
+        else if (!tyIsDyn(et) && !tyIsDyn(kt) && resolveKind(et) != resolveKind(kt))
+          typeErr2(n->kids[i], "element", kt, tyName(et));
+      }
+      Type *t = typeNew(TY_ARRAY);
+      t->elem = et ? et : typeNew(TY_NONE);
+      return t;
+    }
+    case N_STRUCTLIT: {
+      int ti = findTypeIdx(n->s);
+      if (ti < 0) {
+        for (int i = 0; i < nTagReg; i++) if (!strcmp(tagReg[i].owner, n->s)) { typeErr(n, "cannot use struct literal on enum"); return typeNew(TY_NONE); }
+        typeErr(n, "unknown type");
+        return typeNew(TY_NONE);
+      }
+      for (int i = 0; i < n->nkids; i++) {
+        Node *fi = n->kids[i];
+        Type *vt = checkExpr(fi->a);
+        int found = 0;
+        for (int j = 0; j < typeReg[ti].nfields; j++) {
+          if (!strcmp(typeReg[ti].fields[j], fi->s)) {
+            found = 1;
+            if (!tyIsDyn(typeReg[ti].fieldTypes[j]) && !tyAssignable(typeReg[ti].fieldTypes[j], vt, fi->a))
+              typeErr2(fi->a, "field", vt, tyName(typeReg[ti].fieldTypes[j]));
+            break;
+          }
+        }
+        if (!found) typeErr(fi, "unknown field");
+      }
+      Type *t = typeNew(TY_RECORD);
+      int ol = (int)strlen(n->s); if (ol > 63) ol = 63;
+      memcpy(t->name, n->s, ol); t->name[ol] = 0;
+      return t;
+    }
+    case N_RANGE: {
+      Type *lo = checkExpr(n->a), *hi = checkExpr(n->b);
+      if (!tyIsDyn(lo) && !tyIsInt(lo)) typeErr2(n->a, "range bound", lo, "int");
+      if (!tyIsDyn(hi) && !tyIsInt(hi)) typeErr2(n->b, "range bound", hi, "int");
+      return typeNew(TY_NONE);
+    }
+    case N_EXPRSTMT: return checkExpr(n->a);
+    default:
+      if (n->a) checkExpr(n->a);
+      for (int i = 0; i < n->nkids; i++) checkExpr(n->kids[i]);
+      return typeNew(TY_NONE);
+  }
+}
+
+static void checkStmt(Node *n) {
+  if (!n) return;
+  switch (n->k) {
+    case N_BLOCK: {
+      pushScope();
+      for (int i = 0; i < n->nkids; i++) checkStmt(n->kids[i]);
+      popScope();
+      return;
+    }
+    case N_LET: {
+      Type *vt = checkExpr(n->a);
+      if (n->type && !tyAssignable(n->type, vt, n->a))
+        typeErr2(n->a, "initializer", vt, tyName(n->type));
+      bindVar(n->s, n->type ? n->type : vt);
+      return;
+    }
+    case N_STATIC: return;
+    case N_RET: {
+      if (n->a) {
+        Type *vt = checkExpr(n->a);
+        if (curRetType && !tyIsDyn(curRetType) && !tyAssignable(curRetType, vt, n->a))
+          typeErr2(n->a, "return value", vt, tyName(curRetType));
+      }
+      return;
+    }
+    case N_IF: {
+      Type *c = checkExpr(n->a);
+      if (!tyIsDyn(c) && !tyIsInt(c) && !tyIsFloat(c)) typeErr2(n->a, "condition", c, "int");
+      checkStmt(n->b);
+      if (n->c) checkStmt(n->c);
+      return;
+    }
+    case N_WHILE: {
+      Type *c = checkExpr(n->a);
+      if (!tyIsDyn(c) && !tyIsInt(c) && !tyIsFloat(c)) typeErr2(n->a, "condition", c, "int");
+      checkStmt(n->b);
+      if (n->c) checkStmt(n->c);
+      return;
+    }
+    case N_DO: {
+      checkStmt(n->b);
+      Type *c = checkExpr(n->a);
+      if (!tyIsDyn(c) && !tyIsInt(c) && !tyIsFloat(c)) typeErr2(n->a, "condition", c, "int");
+      return;
+    }
+    case N_FOR: {
+      Type *it = checkExpr(n->a);
+      pushScope();
+      if (n->a && n->a->k == N_RANGE) {
+        bindVar(n->s, typeNew(TY_INT));
+        if (n->c) bindVar(n->c->s, typeNew(TY_INT));
+      } else {
+        TyKind ik = resolveKind(it);
+        Type *elem = (ik == TY_ARRAY && it->elem) ? it->elem : (ik == TY_STR ? typeNew(TY_INT) : typeNew(TY_NONE));
+        if (n->c) { bindVar(n->s, typeNew(TY_INT)); bindVar(n->c->s, elem); }
+        else bindVar(n->s, elem);
+      }
+      checkStmt(n->b);
+      popScope();
+      return;
+    }
+    case N_EXPRSTMT: checkExpr(n->a); return;
+    case N_ASSIGN: {
+      Type *rt = checkExpr(n->b);
+      Node *lhs = n->a;
+      Type *lt = NULL;
+      if (lhs->k == N_VAR) lt = lookupVar(lhs->s);
+      else lt = checkExpr(lhs);
+      if (lt && !tyIsDyn(lt) && !tyAssignable(lt, rt, n->b))
+        typeErr2(n->b, "assigned value", rt, tyName(lt));
+      return;
+    }
+    case N_ASSIGNIDX: {
+      Type *base = checkExpr(n->a->a);
+      Type *idx = checkExpr(n->a->b);
+      Type *vt = checkExpr(n->b);
+      if (!tyIsDyn(idx) && !tyIsInt(idx)) typeErr2(n->a->b, "index", idx, "int");
+      if (resolveKind(base) == TY_ARRAY && base->elem) {
+        if (!tyIsDyn(base->elem) && !tyAssignable(base->elem, vt, n->b))
+          typeErr2(n->b, "assigned value", vt, tyName(base->elem));
+      } else if (resolveKind(base) == TY_STR) {
+        if (!tyIsDyn(vt) && !tyIsInt(vt)) typeErr2(n->b, "assigned value", vt, "int");
+      }
+      return;
+    }
+    case N_ASSIGNFIELD: {
+      Type *base = checkExpr(n->a->a);
+      Type *vt = checkExpr(n->b);
+      if (resolveKind(base) == TY_PTR && base->elem) base = base->elem;
+      if (resolveKind(base) == TY_RECORD) {
+        int ti = findTypeIdx(base->name);
+        if (ti >= 0) for (int i = 0; i < typeReg[ti].nfields; i++)
+          if (!strcmp(typeReg[ti].fields[i], n->a->s)) {
+            if (!tyIsDyn(typeReg[ti].fieldTypes[i]) && !tyAssignable(typeReg[ti].fieldTypes[i], vt, n->b))
+              typeErr2(n->b, "assigned value", vt, tyName(typeReg[ti].fieldTypes[i]));
+            break;
+          }
+      }
+      return;
+    }
+    case N_ASSIGNPTR: {
+      Type *ptr = checkExpr(n->a->a);
+      Type *vt = checkExpr(n->b);
+      if (resolveKind(ptr) == TY_PTR && ptr->elem) {
+        if (!tyIsDyn(ptr->elem) && !tyAssignable(ptr->elem, vt, n->b))
+          typeErr2(n->b, "assigned value", vt, tyName(ptr->elem));
+      }
+      return;
+    }
+    case N_MATCH: {
+      Type *subj = checkExpr(n->a);
+      TyKind sk = resolveKind(subj);
+      for (int i = 0; i < n->nkids; i++) {
+        Node *arm = n->kids[i];
+        if (strcmp(arm->s, "otherwise")) {
+          if (arm->s[0] == '#' || !strcmp(arm->s, "#1") || !strcmp(arm->s, "#0")) {
+            if (sk == TY_ENUM) typeErr(arm, "numeric pattern cannot match an enum");
+          } else {
+            if (sk == TY_ENUM) {
+              if (findTagInType(subj->name, arm->s) < 0) {
+                char buf[160]; snprintf(buf, sizeof(buf), "unknown enum variant '%s' for %s", arm->s, subj->name);
+                typeErr(arm, buf);
+              }
+            } else if (sk != TY_NONE && sk != TY_INT) {
+              typeErr(arm, "pattern requires an enum or integer subject");
+            }
+          }
+        }
+        pushScope();
+        if (arm->a && sk == TY_ENUM) {
+          int tg = findTagInType(subj->name, arm->s);
+          Type *pt = (tg >= 0 && tagReg[tg].payloadTypes && tagReg[tg].payloadTypes[0]) ? tagReg[tg].payloadTypes[0] : typeNew(TY_NONE);
+          bindVar(arm->a->s, pt);
+        }
+        checkStmt(arm->b);
+        popScope();
+      }
+      return;
+    }
+    case N_BREAK: case N_CONTINUE: return;
+    default:
+      if (n->a) checkExpr(n->a);
+      for (int i = 0; i < n->nkids; i++) checkStmt(n->kids[i]);
+      return;
+  }
+}
+
+static void buildFuncTable(Node *prog) {
+  for (int i = 0; i < prog->nkids; i++) {
+    Node *f = prog->kids[i];
+    if (f->k != N_FUNC) continue;
+    int slot = -1;
+    for (int j = 0; j < ntfuncs; j++) if (!strcmp(tfuncs[j].name, f->s)) slot = j;
+    if (slot < 0) { if (ntfuncs >= 1024) continue; slot = ntfuncs++; }
+    tfuncs[slot].name = f->s;
+    int np = f->nkids;
+    tfuncs[slot].sig.nparams = np;
+    tfuncs[slot].sig.params = np ? calloc((size_t)np, sizeof(Type *)) : NULL;
+    for (int k = 0; k < np; k++) tfuncs[slot].sig.params[k] = f->kids[k]->type;
+    tfuncs[slot].sig.ret = f->type;
+  }
+}
+static void buildGlobTable(Node *prog) {
+  for (int i = 0; i < prog->nkids; i++) {
+    Node *st = prog->kids[i];
+    if (st->k != N_STATIC) continue;
+    int slot = -1;
+    for (int j = 0; j < ntglobs; j++) if (!strcmp(tglobs[j].name, st->s)) slot = j;
+    if (slot < 0) { if (ntglobs >= 256) continue; slot = ntglobs++; }
+    tglobs[slot].name = st->s;
+    tglobs[slot].ty = st->type;
+  }
+}
+
+static void checkProgram(Node *prog) {
+  nTypeErr = 0;
+  buildFuncTable(prog);
+  buildGlobTable(prog);
+  for (int i = 0; i < prog->nkids; i++) {
+    Node *st = prog->kids[i];
+    if (st->k == N_STATIC) {
+      Type *vt = checkExpr(st->a);
+      if (st->type && !tyAssignable(st->type, vt, st->a))
+        typeErr2(st->a, "static initializer", vt, tyName(st->type));
+    }
+  }
+  for (int i = 0; i < prog->nkids; i++) {
+    Node *f = prog->kids[i];
+    if (f->k != N_FUNC) continue;
+    curRetType = f->type;
+    pushScope();
+    for (int k = 0; k < f->nkids; k++) bindVar(f->kids[k]->s, f->kids[k]->type);
+    if (f->a) checkStmt(f->a);
+    popScope();
+    curRetType = NULL;
+  }
+  if (nTypeErr) {
+    fprintf(stderr, "%s: %d type error(s)\n", curFile, nTypeErr);
+    exit(1);
+  }
 }
 
 typedef enum { V_INT, V_STR, V_ARR, V_REC, V_ENUM } VKind;
@@ -832,6 +1463,8 @@ static void genexpr(Func *f, Node *n) {
     case N_NUM: emit(f, OP_PUSH, constidx(mkint(n->n))); return;
     case N_STR: emit(f, OP_PUSH, constidx(mkstr(n->s))); return;
     case N_VAR: {
+      if (!strcmp(n->s, "true")) { emit(f, OP_PUSH, constidx(mkint(1))); return; }
+      if (!strcmp(n->s, "false")) { emit(f, OP_PUSH, constidx(mkint(0))); return; }
       int tg = findTagIdx(n->s);
       if (tg >= 0 && tagReg[tg].arity == 0) { emit2(f, OP_ENUM, tg, 0); return; }
       emitLoadVar(f, n->s);
@@ -1478,6 +2111,7 @@ int main(int argc, char **argv) {
   loadFile(argv[1]);
   lex();
   Node *prog = program();
+  checkProgram(prog);
   for (int i = 0; i < prog->nkids; i++)
     if (prog->kids[i]->k == N_STATIC) gIdxOf(prog->kids[i]->s);
   for (int i = 0; i < prog->nkids; i++) {

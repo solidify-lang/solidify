@@ -58,6 +58,24 @@ payloads and exhaustive `match`, pointer dereference and address-of
 initializer pass. See `examples/systems.sld` for a program that
 exercises all of them; both engines produce identical output.
 
+## Static type checker
+
+Both engines now run a type checker (`checkProgram` in `vm.c`, shared
+by `rvm.c`) after parsing and before execution. Annotated code is
+checked strictly: `let` initializers, return values, call arguments
+(including method receivers and enum payloads), struct-literal fields,
+and assignments must agree with the declared type. Unknown fields,
+undefined values, unknown `match` variants, and mixed-type comparisons
+are rejected with `file:line:col: type error: ...` on stderr and a
+nonzero exit status, so neither VM will run an ill-typed program.
+
+Checking is deliberately lenient where Solidify's model is dynamic:
+unannotated values are wildcards, `str` and `[]byte` (and byte
+pointers) interoperate, pointers support integer arithmetic, the
+literal `0` assigns to any pointer, records auto-reference to
+`*Record` parameters, class methods are resolved with or without an
+explicit `self`, and `$`-prefixed intrinsic calls are unchecked.
+
 Not yet supported by the C VM parsers: generics, macros, and modules
 beyond `std/`; file I/O intrinsics (`$open`/`$read` are stubs
 returning -1). For those programs use the native compiler pipeline
