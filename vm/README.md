@@ -61,3 +61,10 @@ RVM_PAR_MIN=24 ./vm/rvm bench.sld  # spawn threshold
 Frames are thread-local and the task queue is lock-free. On
 affinity-restricted devices (for example four efficiency cores) the gain
 is neutral; on unrestricted multicore hardware it scales with cores.
+
+## One-command setup
+
+macOS/Linux: `sh tools/setup.sh` builds all four binaries in `vm/`
+(`turboqs`, `turboqs_vm`, `rvm`, `pevm`) with gcc/clang and runs smoke
+tests. Windows: `powershell -NoProfile -File tools/setup.ps1` does the
+same with MinGW gcc/clang. Neither script downloads anything.

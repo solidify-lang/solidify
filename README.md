@@ -29,6 +29,32 @@ Solidify is built around a few uncompromising rules:
 
 ## Quick start
 
+### macOS, Linux, and Windows — our own toolchain (nothing to download)
+
+The C compilers and VMs in `vm/` build with a single command per platform. No Foundry, no solc, and no Unicorn are involved: the VMs execute Solidify source directly (including `std/` modules), `vm/turboqs` emits macOS Mach-O binaries, and `vm/pevm` emits Windows PE binaries.
+
+macOS and Linux (needs a C compiler: Xcode Command Line Tools on macOS, gcc/clang on Linux):
+
+```sh
+sh tools/setup.sh
+vm/rvm examples/hello_std.sld
+vm/rvm examples/fizzbuzz.sld
+vm/turboqs examples/hello_world.sld -o hello_world.out   # Mach-O: runs on Intel Macs, and on Apple Silicon via Rosetta 2
+vm/pevm examples/hello_world.sld -o hello_world.exe      # Windows PE32+ x86-64
+```
+
+Windows (needs gcc or clang from MinGW-w64 / LLVM-MinGW on PATH):
+
+```powershell
+powershell -NoProfile -File tools/setup.ps1
+vm\rvm.exe examples\hello_std.sld
+vm\pevm.exe examples\hello_world.sld -o hello_world.exe
+```
+
+The VM backend covers the language subset documented in `vm/README.md`. For the full language — arrays, structs, enums, macros, and every tour program — use the native pipeline below.
+
+### Windows — full EVM pipeline
+
 Prerequisites: Windows PowerShell, Python 3 with `unicorn` (`pip install unicorn`), and the native toolchain. One command downloads Foundry and solc 0.8.24 into `tools/bin/`:
 
 ```powershell
