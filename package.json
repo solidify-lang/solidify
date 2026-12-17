@@ -1,6 +1,6 @@
 {
   "name": "solidify-bootstrap",
-  "version": "0.3.1-aot-macho",
+  "version": "0.3.2-aot-macho",
   "private": true,
   "description": "Solidify compiler in Solidity with an x86-64 assembler and Mach-O linker",
   "scripts": {

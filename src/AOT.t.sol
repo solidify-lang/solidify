@@ -2,6 +2,8 @@
 pragma solidity ^0.8.24;
 
 import "./AOT.sol";
+import "./Token.sol";
+import "./Lexer.sol";
 
 contract AOTTest {
     SolidifyAOT internal aot;
@@ -340,6 +342,46 @@ contract AOTTest {
             if (contains(r.errors[i], "truncated")) sawTruncation = true;
         }
         require(sawTruncation, "truncation is surfaced");
+    }
+
+    function testHexLiteralWithEDigitIsInt() public pure {
+        Token[] memory toks = SolidifyLexer.tokenize(bytes("0x1e"));
+        require(toks[0].kind == Tok.IntLit, "0x1e must be an integer token");
+        Token[] memory dexp = SolidifyLexer.tokenize(bytes("1e2"));
+        require(dexp[0].kind == Tok.FloatLit, "1e2 must stay a float token");
+        Token[] memory hexp = SolidifyLexer.tokenize(bytes("0x1ep+2"));
+        require(hexp[0].kind == Tok.FloatLit, "0x1ep+2 must stay a float token");
+    }
+
+    function testUnknownFieldRejected() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "type P = { x: int };"
+            "export func main() -> int { let p = P { x: 1 }; return p.zzz; }"
+        ));
+        require(r.diagnostics > 0, "unknown field must be diagnosed");
+        require(r.macho.length == 0, "no executable for unknown field");
+    }
+
+    function testDuplicateFunctionRejected() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "func f() -> int { return 1; }"
+            "func f() -> int { return 2; }"
+            "export func main() -> int { return f(); }"
+        ));
+        require(r.diagnostics > 0, "duplicate definition must be diagnosed");
+        require(r.macho.length == 0, "no executable for duplicate definition");
+    }
+
+    function testIndexScalarRejected() public view {
+        SolidifyAOT.Result memory r = aot.build(bytes(
+            "export func main() -> int { let x = 5; return x[0]; }"
+        ));
+        require(r.diagnostics > 0, "indexing a scalar must be diagnosed");
+        require(r.macho.length == 0, "no executable for scalar index");
+        SolidifyAOT.Result memory okRes = aot.build(bytes(
+            "export func main() -> int { let xs = [10, 20]; return xs[1]; }"
+        ));
+        require(okRes.diagnostics == 0, "array indexing stays valid");
     }
 
     function vmInt(uint v) internal pure returns (string memory) {

@@ -127,6 +127,10 @@ library SolidifyChecker {
     }
 
     function addSig(State memory s, string memory name, uint32 fn) internal pure {
+        if (findSig(s, hash(name)) >= 0) {
+            diag(s, fn, string.concat("duplicate definition '", name, "'"));
+            return;
+        }
         if (s.nsig >= s.sigs.length) { s.overflow = true; return; }
         (uint8 rc, string memory rt) = catOf(s, s.arena.slots[fn].a);
         uint i = s.nsig++;
@@ -707,6 +711,9 @@ library SolidifyChecker {
         if (bytes(bt).length > 0) {
             int256 fi = findField(s, hash(bt), hash(n.text));
             if (fi >= 0) return (s.fCat[uint256(fi)], s.fTy[uint256(fi)]);
+            if (hasFields(s, hash(bt))) {
+                diagName(s, id, "unknown field", n.text);
+            }
         }
         return (0, "");
     }
@@ -715,6 +722,9 @@ library SolidifyChecker {
         Node memory n = s.arena.slots[id];
         (uint8 bc, ) = walkExpr(s, n.a);
         walkExpr(s, n.b);
+        if (bc == 1 || bc == 2 || bc == 6 || bc == 7) {
+            diag(s, id, "cannot index a scalar value");
+        }
         if (bc == 3) return (1, "");
         return (0, "");
     }

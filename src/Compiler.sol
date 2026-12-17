@@ -9,7 +9,7 @@ import "./Codegen.sol";
 
 /// Bootstrap compiler entry points.
 contract SolidifyCompiler {
-    string public constant VERSION = "0.2.1-aot";
+    string public constant VERSION = "0.2.2-aot";
 
     uint public runs;
 

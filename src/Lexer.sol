@@ -298,6 +298,30 @@ library SolidifyLexer {
         return Tok.Invalid;
     }
 
+    /// A number is a float only with a fraction or a genuine exponent:
+    /// decimal `e`/`E`, or hex `p`/`P`. Hex digits such as `e` in `0x1e`
+    /// must not turn an integer literal into a float.
+    function numberKind(string memory t) internal pure returns (Tok) {
+        bytes memory b = bytes(t);
+        if (b.length >= 2 && uint8(b[0]) == 48 && (uint8(b[1]) == 120 || uint8(b[1]) == 88)) {
+            for (uint i = 2; i < b.length; i++) {
+                uint8 x = uint8(b[i]);
+                if (x == 46) return Tok.FloatLit;
+                if (x == 112 || x == 80) return Tok.FloatLit;
+            }
+            return Tok.IntLit;
+        }
+        if (b.length >= 2 && uint8(b[0]) == 48 && (uint8(b[1]) == 98 || uint8(b[1]) == 66 || uint8(b[1]) == 111 || uint8(b[1]) == 79)) {
+            return Tok.IntLit;
+        }
+        for (uint i = 0; i < b.length; i++) {
+            uint8 x = uint8(b[i]);
+            if (x == 46) return Tok.FloatLit;
+            if ((x == 101 || x == 69) && i > 0) return Tok.FloatLit;
+        }
+        return Tok.IntLit;
+    }
+
     // ---- entry point ----------------------------------------------------------
 
     function tokenize(bytes memory s) internal pure returns (Token[] memory tokens) {
@@ -323,16 +347,8 @@ library SolidifyLexer {
 
             if (isDigit(a) || (a == 46 && isDigit(b))) {
                 scanNumber(c);
-                Tok k = Tok.IntLit;
                 string memory t = sliceText(s, start, c.i);
-                for (uint i = 0; i < bytes(t).length; i++) {
-                    uint8 x = uint8(bytes(t)[i]);
-                    if (x == 46 || x == 101 || x == 69 || x == 112 || x == 80) {
-                        k = Tok.FloatLit;
-                        break;
-                    }
-                }
-                n = push(out, n, k, c, start);
+                n = push(out, n, numberKind(t), c, start);
                 continue;
             }
 
