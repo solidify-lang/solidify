@@ -115,3 +115,26 @@ identical results): fib(27) — C 8.4 ms, register VM 22.4 ms, stack VM
 Native C is faster because it has no instruction dispatch; the VMs
 trade that for portability, a 167 KB total toolchain footprint, and
 about 20 ms end-to-end compile latency.
+
+## Vim / Neovim support
+
+A full editor plugin lives in `contrib/vim/`:
+
+- `ftdetect` — `.sld` files are detected as `sld` (overriding Scheme).
+- `syntax` — keywords, types, intrinsics (`$write`, `$peek8`, ...),
+  function definitions and calls, capitalized type names, decimal/hex/
+  binary/octal integers, floats, strings/chars with escapes, nested
+  block comments, and operators.
+- `ftplugin` — `#` comments, 4-space indent, and `:compiler sld`.
+- `compiler` — `:make` compiles the current file with
+  `tools/build-native.sh` to a Mach-O binary next to it; diagnostics
+  carry `file:line:col` and land in the quickfix list (`:copen`).
+
+Install with vim-plug:
+
+```vim
+Plug 'solidify-lang/solidify', {'rtp': 'contrib/vim'}
+```
+
+or manually with `set rtp+=~/solidify/contrib/vim` before
+`filetype plugin on` and `syntax on`. The same files work in Neovim.

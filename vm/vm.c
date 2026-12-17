@@ -14,7 +14,7 @@
 static void die(const char *s);
 
 typedef enum { TK_ID, TK_NUM, TK_STR, TK_SYM, TK_EOF } TokKind;
-typedef struct { TokKind k; long long n; char s[200]; } Tok;
+typedef struct { TokKind k; long long n; char s[200]; int pos; } Tok;
 
 static char *src;
 static int slen, tp;
@@ -28,7 +28,9 @@ static int expCap;
 static char includedNames[64][48];
 static int nIncluded;
 
+static const char *curFile = "?";
 static void loadFile(const char *path) {
+  curFile = path;
   FILE *f = fopen(path, "rb");
   if (!f) { perror(path); exit(1); }
   if (fseek(f, 0, SEEK_END) != 0) { fclose(f); die("cannot size input file"); }
@@ -122,6 +124,7 @@ static void lex(void) {
       if (i + 1 < slen) i += 2;
       continue;
     }
+    int tokStart = i;
     Tok t; memset(&t, 0, sizeof(t));
     if (isalpha((unsigned char)c) || c == '_' || c == '$') {
       int j = i;
@@ -158,17 +161,28 @@ static void lex(void) {
       if ((c == '<' || c == '>') && i < slen && src[i] == c) { t.s[1] = c; i++; }
     }
     if (nt >= tokCap) die("too many tokens");
+    t.pos = tokStart;
     toks[nt++] = t;
   }
-  Tok e; memset(&e, 0, sizeof(e)); e.k = TK_EOF; toks[nt++] = e;
+  Tok e; memset(&e, 0, sizeof(e)); e.k = TK_EOF; e.pos = slen; toks[nt++] = e;
   tp = 0;
 }
 
 static Tok *cur(void) { return &toks[tp]; }
 static int at(const char *s) { return strcmp(cur()->s, s) == 0; }
 static int eat(const char *s) { if (at(s)) { tp++; return 1; } return 0; }
+static void tokLineCol(int pos, int *line, int *col) {
+  *line = 1; *col = 1;
+  for (int i = 0; i < pos && i < slen; i++) {
+    if (src[i] == '\n') { (*line)++; *col = 1; } else (*col)++;
+  }
+}
 static void expect(const char *s) {
-  if (!eat(s)) { fprintf(stderr, "vm: expected '%s' near '%s'\n", s, cur()->s); exit(1); }
+  if (!eat(s)) {
+    int ln, cl; tokLineCol(cur()->pos, &ln, &cl);
+    fprintf(stderr, "vm: %s:%d:%d: expected '%s' near '%s'\n", curFile, ln, cl, s, cur()->s);
+    exit(1);
+  }
 }
 static void die(const char *s) { fprintf(stderr, "vm: %s\n", s); exit(1); }
 
@@ -224,7 +238,8 @@ static Node *primaryAtom(void) {
     }
     Node *p = newnode(N_VAR); strcpy(p->s, t->s); return p;
   }
-  die("bad expression");
+  { int ln, cl; tokLineCol(cur()->pos, &ln, &cl);
+    fprintf(stderr, "vm: %s:%d:%d: bad expression near '%s'\n", curFile, ln, cl, cur()->s); exit(1); }
   return NULL;
 }
 

@@ -11,10 +11,11 @@
 #include <ctype.h>
 #include <errno.h>
 
-typedef struct { int k; long long n; char s[256]; } Tok;
+typedef struct { int k; long long n; char s[256]; int pos; } Tok;
 enum { TID, TNUM, TSTR, TSYM, TEOF };
 
 static Tok *toks; static int tokCap; static int nt, tp; static char *src; static int slen;
+static const char *curFile = "?";
 
 static void lex(void) {
   tokCap = slen + 2;
@@ -32,6 +33,7 @@ static void lex(void) {
       i += 2;
       continue;
     }
+    int tokStart = i;
     Tok t; memset(&t, 0, sizeof(t));
     if (isalpha((unsigned char)c) || c == '_' || c == '$') {
       int j = i;
@@ -64,17 +66,28 @@ static void lex(void) {
       t.k = TSYM; t.s[0] = c; t.s[1] = 0; i++;
     }
     if (nt >= tokCap) { fprintf(stderr, "turboQS: too many tokens\n"); exit(1); }
+    t.pos = tokStart;
     toks[nt++] = t;
   }
-  Tok e; memset(&e, 0, sizeof(e)); e.k = TEOF; toks[nt++] = e;
+  Tok e; memset(&e, 0, sizeof(e)); e.k = TEOF; e.pos = slen; toks[nt++] = e;
   tp = 0;
 }
 
 static Tok *cur(void) { return &toks[tp]; }
 static int at(const char *s) { return strcmp(cur()->s, s) == 0; }
 static int eat(const char *s) { if (at(s)) { tp++; return 1; } return 0; }
+static void tokLineCol(int pos, int *line, int *col) {
+  *line = 1; *col = 1;
+  for (int i = 0; i < pos && i < slen; i++) {
+    if (src[i] == '\n') { (*line)++; *col = 1; } else (*col)++;
+  }
+}
 static void expect(const char *s) {
-  if (!eat(s)) { fprintf(stderr, "turboQS: expected '%s' near '%s'\n", s, cur()->s); exit(1); }
+  if (!eat(s)) {
+    int ln, cl; tokLineCol(cur()->pos, &ln, &cl);
+    fprintf(stderr, "turboQS: %s:%d:%d: expected '%s' near '%s'\n", curFile, ln, cl, s, cur()->s);
+    exit(1);
+  }
 }
 
 enum { IR_CONST, IR_ADD, IR_SUB, IR_MUL, IR_RET, IR_WRITE, IR_NEG };
@@ -119,7 +132,8 @@ static int primary(void) {
     }
     fprintf(stderr, "turboQS: unknown name '%s'\n", t->s); exit(1);
   }
-  return emitc(0);
+  { int ln, cl; tokLineCol(t->pos, &ln, &cl);
+    fprintf(stderr, "turboQS: %s:%d:%d: unexpected token '%s' in expression\n", curFile, ln, cl, t->s); exit(1); }
 }
 
 static int expr(void) {
@@ -372,6 +386,7 @@ int main(int argc, char **argv) {
   if (!src) { fclose(f); fprintf(stderr, "turboQS: out of memory\n"); return 1; }
   slen = (int)fread(src, 1, (size_t)fsz, f);
   fclose(f); src[slen] = 0;
+ curFile = in;
  lex(); parse();
   int ismac = strstr(out, ".out") != NULL;
  emit_code(ismac);
