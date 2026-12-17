@@ -77,3 +77,13 @@ their buffers sized to the input instead of multi-megabyte statics
 buffers), build in a few seconds, and need no downloads. Peak resident
 memory while compiling or running a program is at the platform
 runtime floor, far below a typical Rust toolchain installation.
+
+## Fast native compile
+
+`tools/build-native.sh prog.sld` compiles to `out/<name>.out` (macOS
+Mach-O) and `tools/build-native.sh --pe prog.sld` to `out/<name>.exe`
+(Windows PE), building the needed tool first if missing. On Windows use
+`tools/build-native.ps1` (add `-Pe` for PE output). Measured on the
+development device, a hello-world program compiles end-to-end in
+about 20 ms (process-startup dominated), and the whole four-tool
+toolchain is 167 KB built from source with nothing downloaded.

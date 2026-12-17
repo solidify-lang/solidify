@@ -39,8 +39,11 @@ echo "compiler: $CCBIN"
 
 CFLAGS="-std=c11 -O2 -Wall -Wextra -s"
 if command -v make >/dev/null 2>&1; then
+  JOBS=2
+  if command -v nproc >/dev/null 2>&1; then JOBS=$(nproc);
+  elif command -v sysctl >/dev/null 2>&1; then JOBS=$(sysctl -n hw.ncpu 2>/dev/null || echo 2); fi
   make CC="$CCBIN" CFLAGS="$CFLAGS" clean
-  make CC="$CCBIN" CFLAGS="$CFLAGS"
+  make -j"$JOBS" CC="$CCBIN" CFLAGS="$CFLAGS"
 else
   echo "make not found, compiling directly"
   "$CCBIN" $CFLAGS -o turboqs turboqs.c
