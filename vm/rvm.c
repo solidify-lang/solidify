@@ -579,7 +579,13 @@ static void poolStart(void) {
       if (c > 0) want = c - 1;
     }
 #endif
-    if (want < 1) { long c = sysconf(_SC_NPROCESSORS_ONLN); want = c - 1; }
+    if (want < 1) {
+#ifdef _SC_NPROCESSORS_ONLN
+      long c = sysconf(_SC_NPROCESSORS_ONLN); want = c - 1;
+#else
+      want = 0;
+#endif
+    }
   }
   if (want < 1) { poolOn = 0; return; }
   if (want > 8) want = 8;
