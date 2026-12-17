@@ -26,7 +26,8 @@ enum {
   R_CALLADJ, R_RETOP,
   R_PEEK8, R_POKE8, R_PEEK32, R_POKE32, R_PEEK64, R_POKE64,
   R_ALLOC, R_COPY, R_LEN, R_EXIT, R_WRITE,
-  R_ARRNEW, R_ARRPUSH, R_IDXGET, R_IDXSET, R_SLICE, R_ITSTARTA, R_ITNEXTA
+  R_ARRNEW, R_ARRPUSH, R_IDXGET, R_IDXSET, R_SLICE, R_ITSTARTA, R_ITNEXTA,
+  R_BANDI, R_BORI, R_BXORI, R_SHLI, R_SHRI
 };
 
 typedef struct { uint8_t op, a, b, c; uint32_t x; int64_t imm; } RIns;
@@ -105,7 +106,16 @@ static int immopfor(const char *s) {
   if (!strcmp(s, "+")) return R_ADDI;
   if (!strcmp(s, "-")) return R_SUBI;
   if (!strcmp(s, "*")) return R_MULI;
+  if (!strcmp(s, "&")) return R_BANDI;
+  if (!strcmp(s, "|")) return R_BORI;
+  if (!strcmp(s, "^")) return R_BXORI;
   return 0;
+}
+static int log2pow2(long long v) {
+  if (v <= 0) return -1;
+  int l = 0;
+  while (((v >> l) & 1) == 0) l++;
+  return (v >> l) == 1 ? l : -1;
 }
 /* Emit a fused compare-and-jump-if-false for a comparison condition.
    Returns instruction index to patch, or -1 if not fusable. */
@@ -223,10 +233,39 @@ static int rexpr(Node *n) {
         rdie("rvm: range value outside for-loop is not supported");
       }
       int iop = immopfor(n->s);
+      if (n->b && n->b->k == N_NUM && !strcmp(n->s, "*")) {
+        int lg = log2pow2(n->b->n);
+        if (lg >= 0) {
+          int l = rexpr(n->a);
+          int out = newreg();
+          rem(R_SHLI, out, l, 0, 0, lg);
+          return out;
+        }
+      }
+      if (n->b && n->b->k == N_NUM && !strcmp(n->s, "<<")) {
+        int l = rexpr(n->a);
+        int out = newreg();
+        rem(R_SHLI, out, l, 0, 0, n->b->n);
+        return out;
+      }
+      if (n->b && n->b->k == N_NUM && !strcmp(n->s, ">>")) {
+        int l = rexpr(n->a);
+        int out = newreg();
+        rem(R_SHRI, out, l, 0, 0, n->b->n);
+        return out;
+      }
       if (iop && n->b && n->b->k == N_NUM) {
         int l = rexpr(n->a);
         int out = newreg();
         rem(iop, out, l, 0, 0, n->b->n);
+        return out;
+      }
+      if (iop && n->a && n->a->k == N_NUM &&
+          (!strcmp(n->s, "+") || !strcmp(n->s, "*") || !strcmp(n->s, "&") ||
+           !strcmp(n->s, "|") || !strcmp(n->s, "^"))) {
+        int r = rexpr(n->b);
+        int out = newreg();
+        rem(iop, out, r, 0, 0, n->a->n);
         return out;
       }
       int op = rbinop(n->s);
@@ -828,6 +867,11 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
         int64_t v = binopval(in->c, rv(in->a), rv(in->b));
         rnf--; return v;
       }
+      case R_BANDI: setrv(in->a, rv(in->b) & in->imm); break;
+      case R_BORI: setrv(in->a, rv(in->b) | in->imm); break;
+      case R_BXORI: setrv(in->a, rv(in->b) ^ in->imm); break;
+      case R_SHLI: setrv(in->a, rv(in->b) << (in->imm & 63)); break;
+      case R_SHRI: setrv(in->a, rv(in->b) >> (in->imm & 63)); break;
       case R_PEEK8: setrv(in->a, *(unsigned char *)(uintptr_t)rv(in->b)); break;
       case R_POKE8: *(unsigned char *)(uintptr_t)rv(in->a) = (unsigned char)(rv(in->b) & 255); break;
       case R_PEEK32: { uint32_t x; memcpy(&x, (void *)(uintptr_t)rv(in->b), 4); setrv(in->a, (int64_t)x); break; }

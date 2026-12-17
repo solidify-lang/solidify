@@ -155,6 +155,7 @@ static void lex(void) {
       if (c == '.' && i < slen && src[i] == '.') { t.s[1] = '.'; i++; }
       if ((c == '=' || c == '!' || c == '<' || c == '>') && i < slen && src[i] == '=') { t.s[1] = '='; i++; }
       if ((c == '&' || c == '|') && i < slen && src[i] == c) { t.s[1] = c; i++; }
+      if ((c == '<' || c == '>') && i < slen && src[i] == c) { t.s[1] = c; i++; }
     }
     if (nt >= tokCap) die("too many tokens");
     toks[nt++] = t;
@@ -388,6 +389,57 @@ static Node *block(void) {
   return p;
 }
 
+static long long evalBinConst(const char *op, long long a, long long b, int *ok) {
+  *ok = 1;
+  if (!strcmp(op, "+")) return (long long)((unsigned long long)a + (unsigned long long)b);
+  if (!strcmp(op, "-")) return (long long)((unsigned long long)a - (unsigned long long)b);
+  if (!strcmp(op, "*")) return (long long)((unsigned long long)a * (unsigned long long)b);
+  if (!strcmp(op, "/")) { if (!b) { *ok = 0; return 0; } return a / b; }
+  if (!strcmp(op, "%")) { if (!b) { *ok = 0; return 0; } return a % b; }
+  if (!strcmp(op, "==")) return a == b;
+  if (!strcmp(op, "!=")) return a != b;
+  if (!strcmp(op, "<")) return a < b;
+  if (!strcmp(op, "<=")) return a <= b;
+  if (!strcmp(op, ">")) return a > b;
+  if (!strcmp(op, ">=")) return a >= b;
+  if (!strcmp(op, "&")) return a & b;
+  if (!strcmp(op, "|")) return a | b;
+  if (!strcmp(op, "^")) return a ^ b;
+  if (!strcmp(op, "<<")) return (long long)((unsigned long long)a << (b & 63));
+  if (!strcmp(op, ">>")) return a >> (b & 63);
+  *ok = 0;
+  return 0;
+}
+static Node *foldExpr(Node *n) {
+  if (!n) return n;
+  n->a = foldExpr(n->a);
+  n->b = foldExpr(n->b);
+  n->c = foldExpr(n->c);
+  for (int i = 0; i < n->nkids; i++) n->kids[i] = foldExpr(n->kids[i]);
+  if (n->k == N_BIN && n->a && n->b && n->a->k == N_NUM && n->b->k == N_NUM &&
+      strcmp(n->s, "..") && strcmp(n->s, "&&") && strcmp(n->s, "||")) {
+    int ok;
+    long long v = evalBinConst(n->s, n->a->n, n->b->n, &ok);
+    if (ok) { Node *r = newnode(N_NUM); r->n = v; return r; }
+  }
+  if (n->k == N_UN && n->a && n->a->k == N_NUM && !strcmp(n->s, "-")) {
+    Node *r = newnode(N_NUM); r->n = -n->a->n; return r;
+  }
+  if (n->k == N_BIN && n->a && n->b && n->b->k == N_NUM) {
+    long long v = n->b->n;
+    if (((!strcmp(n->s, "+") || !strcmp(n->s, "-") || !strcmp(n->s, "|") ||
+          !strcmp(n->s, "<<") || !strcmp(n->s, ">>")) && v == 0) ||
+        (!strcmp(n->s, "*") && v == 1) || (!strcmp(n->s, "/") && v == 1) ||
+        (!strcmp(n->s, "&") && v == -1)) return n->a;
+  }
+  if (n->k == N_BIN && n->a && n->b && n->a->k == N_NUM) {
+    long long v = n->a->n;
+    if (((!strcmp(n->s, "+") || !strcmp(n->s, "|")) && v == 0) ||
+        (!strcmp(n->s, "*") && v == 1) || (!strcmp(n->s, "&") && v == -1)) return n->b;
+  }
+  return n;
+}
+
 static Node *program(void) {
   Node *p = newnode(N_PROG);
   while (cur()->k != TK_EOF) {
@@ -408,6 +460,7 @@ static Node *program(void) {
     f->a = block();
     addkid(p, f);
   }
+  foldExpr(p);
   return p;
 }
 

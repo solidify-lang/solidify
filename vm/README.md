@@ -96,3 +96,12 @@ Mach-O) and `tools/build-native.sh --pe prog.sld` to `out/<name>.exe`
 development device, a hello-world program compiles end-to-end in
 about 20 ms (process-startup dominated), and the whole four-tool
 toolchain is 167 KB built from source with nothing downloaded.
+
+## Optimizer
+
+The shared C front end folds constant expressions and applies algebraic
+identities at the AST level before either VM compiles the program. The
+register backend additionally uses immediate operands (including
+commutative left-literal forms like `48 + digit`), strength reduction
+(multiplication/shift by constants), fused compare-and-branch, fused
+adjusted-argument calls, and fused return operations.
