@@ -1,5 +1,5 @@
 CC ?= cc
-CFLAGS ?= -std=c11 -O2 -Wall -Wextra
+CFLAGS ?= -std=c11 -O2 -Wall -Wextra -s
 
 all: turboqs turboqs_vm rvm pevm
 

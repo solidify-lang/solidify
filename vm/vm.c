@@ -16,15 +16,31 @@ static void die(const char *s);
 typedef enum { TK_ID, TK_NUM, TK_STR, TK_SYM, TK_EOF } TokKind;
 typedef struct { TokKind k; long long n; char s[200]; } Tok;
 
-static char src[1 << 20];
+static char *src;
 static int slen, tp;
-static Tok toks[20000];
+static Tok *toks;
+static int tokCap;
 static int nt;
 
-static char expWork[1 << 20];
-static char expOut[1 << 20];
+static char *expWork;
+static char *expOut;
+static int expCap;
 static char includedNames[64][48];
 static int nIncluded;
+
+static void loadFile(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) { perror(path); exit(1); }
+  if (fseek(f, 0, SEEK_END) != 0) { fclose(f); die("cannot size input file"); }
+  long sz = ftell(f);
+  if (sz < 0) sz = 1 << 20;
+  if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); die("cannot size input file"); }
+  src = malloc((size_t)sz + 1);
+  if (!src) die("out of memory");
+  slen = (int)fread(src, 1, (size_t)sz, f);
+  fclose(f);
+  src[slen] = 0;
+}
 
 static const char *findStdSource(const char *name) {
   for (unsigned i = 0; i < sizeof(STD_SOURCES) / sizeof(STD_SOURCES[0]); i++)
@@ -36,6 +52,10 @@ static int alreadyIncluded(const char *name) {
   return 0;
 }
 static void expandUses(void) {
+  expCap = slen + 70000;
+  expWork = malloc((size_t)expCap);
+  expOut = malloc((size_t)expCap);
+  if (!expWork || !expOut) die("out of memory");
   memcpy(expWork, src, slen + 1);
   for (int pass = 0; pass < 16; pass++) {
     char *p = strstr(expWork, "use \"std/");
@@ -72,20 +92,25 @@ static void expandUses(void) {
     size_t postOff = (size_t)(semi + 1 - expWork);
     size_t replLen = strlen(repl);
     size_t workLen = strlen(expWork);
-    if (preLen + replLen + (workLen - postOff) + 1 > sizeof(expOut)) die("source too large after use expansion");
+    if (preLen + replLen + (workLen - postOff) + 1 > (size_t)expCap) die("source too large after use expansion");
     memcpy(expOut, expWork, preLen);
     memcpy(expOut + preLen, repl, replLen);
     strcpy(expOut + preLen + replLen, expWork + postOff);
     strcpy(expWork, expOut);
   }
   size_t len = strlen(expWork);
-  if (len >= sizeof(src)) die("source too large");
+  char *grown = realloc(src, len + 1);
+  if (!grown) die("out of memory");
+  src = grown;
   memcpy(src, expWork, len + 1);
   slen = (int)len;
 }
 
 static void lex(void) {
   expandUses();
+  tokCap = slen + 2;
+  toks = malloc(sizeof(Tok) * (size_t)tokCap);
+  if (!toks) die("out of memory");
   int i = 0; nt = 0;
   while (i < slen) {
     char c = src[i];
@@ -131,7 +156,7 @@ static void lex(void) {
       if ((c == '=' || c == '!' || c == '<' || c == '>') && i < slen && src[i] == '=') { t.s[1] = '='; i++; }
       if ((c == '&' || c == '|') && i < slen && src[i] == c) { t.s[1] = c; i++; }
     }
-    if (nt >= 20000) die("too many tokens");
+    if (nt >= tokCap) die("too many tokens");
     toks[nt++] = t;
   }
   Tok e; memset(&e, 0, sizeof(e)); e.k = TK_EOF; toks[nt++] = e;
@@ -348,7 +373,7 @@ enum {
 };
 
 typedef struct { int op; int a; int b; } Ins;
-typedef struct { Ins code[8192]; int n; char *params[64]; int nparams; } Func;
+typedef struct { Ins *code; int n; int cap; char *params[64]; int nparams; } Func;
 
 static Func funcs[256];
 static int nfunc;
@@ -371,10 +396,17 @@ static int constidx(Value v) {
   }
   consts[nconst] = v; return nconst++;
 }
+static void growCode(Func *f) {
+  if (f->n < f->cap) return;
+  int ncap = f->cap ? f->cap * 2 : 1024;
+  Ins *nc = realloc(f->code, sizeof(Ins) * (size_t)ncap);
+  if (!nc) die("out of memory");
+  f->code = nc; f->cap = ncap;
+}
 static void emit(Func *f, int op, int a) {
-  if (f->n >= 8192) die("function too large"); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = 0; f->n++; }
+  growCode(f); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = 0; f->n++; }
 static void emit2(Func *f, int op, int a, int b) {
-  if (f->n >= 8192) die("function too large"); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = b; f->n++; }
+  growCode(f); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = b; f->n++; }
 static int emitj(Func *f, int op) { emit(f, op, 0); return f->n - 1; }
 static void patch(Func *f, int at, int to) { f->code[at].a = to; }
 
@@ -540,16 +572,17 @@ typedef struct { int name; Value v; } Local;
 typedef struct { Func *f; int ip; int base; int retbase; } Frame;
 static Frame frames[128];
 static int nf;
-static Value stack[65536];
+static Value *stack;
 static int sp;
 static int itlo[256], ithi[256], itidx[256], nit;
 
-static void push(Value v) { if (sp >= 65536) die("stack overflow"); stack[sp++] = v; }
+static void push(Value v) { if (!stack) { stack = malloc(sizeof(Value) * 65536); if (!stack) die("out of memory"); } if (sp >= 65536) die("stack overflow"); stack[sp++] = v; }
 static Value pop(void) { if (sp <= 0) die("stack underflow"); return stack[--sp]; }
 static long long asint(Value v) { return v.k == V_INT ? v.i : (long long)(intptr_t)v.s; }
-static unsigned char vmMem[1 << 24];
+static unsigned char *vmMem;
 static size_t vmBump;
 static unsigned char *vmAlloc(long long n) {
+  if (!vmMem) { vmMem = malloc(1 << 24); if (!vmMem) die("out of memory"); }
   if (n < 0) die("negative allocation size");
   size_t need = ((size_t)n + 15) & ~(size_t)15;
   if (vmBump + need > sizeof(vmMem)) die("out of memory");
@@ -663,9 +696,7 @@ static void runfunc(int idx, int argc, Value *args) {
 
 int main(int argc, char **argv) {
   if (argc < 2) { fprintf(stderr, "turboQS VM: usage: turboqs_vm <file.sld>\n"); return 1; }
-  FILE *fp = fopen(argv[1], "rb");
-  if (!fp) { perror(argv[1]); return 1; }
-  slen = fread(src, 1, sizeof(src) - 1, fp); fclose(fp); src[slen] = 0;
+  loadFile(argv[1]);
   lex();
   Node *prog = program();
   for (int i = 0; i < prog->nkids; i++) {

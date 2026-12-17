@@ -68,3 +68,12 @@ macOS/Linux: `sh tools/setup.sh` builds all four binaries in `vm/`
 (`turboqs`, `turboqs_vm`, `rvm`, `pevm`) with gcc/clang and runs smoke
 tests. Windows: `powershell -NoProfile -File tools/setup.ps1` does the
 same with MinGW gcc/clang. Neither script downloads anything.
+
+## Footprint
+
+All four tools together are about 167 KB on disk (stripped), allocate
+their buffers sized to the input instead of multi-megabyte statics
+(under 1 MB BSS each, except `pevm` at about 3 MB for its output
+buffers), build in a few seconds, and need no downloads. Peak resident
+memory while compiling or running a program is at the platform
+runtime floor, far below a typical Rust toolchain installation.

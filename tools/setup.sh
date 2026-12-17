@@ -37,7 +37,7 @@ if [ -z "$CCBIN" ]; then
 fi
 echo "compiler: $CCBIN"
 
-CFLAGS="-std=c11 -O2 -Wall -Wextra"
+CFLAGS="-std=c11 -O2 -Wall -Wextra -s"
 if command -v make >/dev/null 2>&1; then
   make CC="$CCBIN" CFLAGS="$CFLAGS" clean
   make CC="$CCBIN" CFLAGS="$CFLAGS"

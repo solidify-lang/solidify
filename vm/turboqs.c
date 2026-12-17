@@ -14,9 +14,12 @@
 typedef struct { int k; long long n; char s[256]; } Tok;
 enum { TID, TNUM, TSTR, TSYM, TEOF };
 
-static Tok toks[10000]; static int nt, tp; static char src[1 << 20]; static int slen;
+static Tok *toks; static int tokCap; static int nt, tp; static char *src; static int slen;
 
 static void lex(void) {
+  tokCap = slen + 2;
+  toks = malloc(sizeof(Tok) * (size_t)tokCap);
+  if (!toks) { fprintf(stderr, "turboQS: out of memory\n"); exit(1); }
   int i = 0;
   nt = 0;
   while (i < slen) {
@@ -60,7 +63,7 @@ static void lex(void) {
     } else {
       t.k = TSYM; t.s[0] = c; t.s[1] = 0; i++;
     }
-    if (nt >= 10000) { fprintf(stderr, "turboQS: too many tokens\n"); exit(1); }
+    if (nt >= tokCap) { fprintf(stderr, "turboQS: too many tokens\n"); exit(1); }
     toks[nt++] = t;
   }
   Tok e; memset(&e, 0, sizeof(e)); e.k = TEOF; toks[nt++] = e;
@@ -361,7 +364,13 @@ int main(int argc, char **argv) {
   if (!out) usage();
   FILE *f = fopen(in, "rb");
   if (!f) { perror(in); return 1; }
-  slen = fread(src, 1, sizeof(src) - 1, f);
+  if (fseek(f, 0, SEEK_END) != 0) { fclose(f); fprintf(stderr, "turboQS: cannot size input\n"); return 1; }
+  long fsz = ftell(f);
+  if (fsz < 0) fsz = 1 << 20;
+  if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); fprintf(stderr, "turboQS: cannot size input\n"); return 1; }
+  src = malloc((size_t)fsz + 1);
+  if (!src) { fclose(f); fprintf(stderr, "turboQS: out of memory\n"); return 1; }
+  slen = (int)fread(src, 1, (size_t)fsz, f);
   fclose(f); src[slen] = 0;
  lex(); parse();
   int ismac = strstr(out, ".out") != NULL;

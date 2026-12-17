@@ -13,7 +13,8 @@ static unsigned char nat[1 << 20];
 static int nn;
 static int fnOff[256];
 static int mainNative;
-static int ipMap[256][8192];
+static int *ipMap;
+static int ipStride;
 static int inFunc;
 
 typedef struct { int at, target, base; } JPatch;
@@ -130,7 +131,7 @@ static int emit_func(int fidx, int maxSlot, int nlOff) {
 
   for (int ip = 0; ip < f->n; ip++) {
     Ins in = f->code[ip];
-    ipMap[fidx][ip] = nn;
+    ipMap[fidx * ipStride + ip] = nn;
     switch (in.op) {
       case OP_PUSH: {
         if (consts[in.a].k == V_STR) {
@@ -288,7 +289,7 @@ static void build_rdata(void) {
 
 static void patch_code(void) {
   for (int i = 0; i < nj; i++) {
-    int dst = ipMap[jp[i].base][jp[i].target];
+    int dst = ipMap[jp[i].base * ipStride + jp[i].target];
     uint32_t rel = (uint32_t)(dst - (jp[i].at + 4));
     nat[jp[i].at] = rel & 255;
     nat[jp[i].at + 1] = (rel >> 8) & 255;
@@ -436,10 +437,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "pevm: usage: pevm <file.sld> -o <out.exe>\n");
     return 1;
   }
-  FILE *fp = fopen(argv[1], "rb");
-  if (!fp) { perror(argv[1]); return 1; }
-  slen = fread(src, 1, sizeof(src) - 1, fp);
-  fclose(fp); src[slen] = 0;
+  loadFile(argv[1]);
   lex();
   Node *prog = program();
   for (int i = 0; i < prog->nkids; i++) {
@@ -481,6 +479,11 @@ int main(int argc, char **argv) {
   emit_iat_call(0,0);                          /* ExitProcess */
   nb8(0xcc);
 
+  ipStride = 0;
+  for (int i = 0; i < nfunc; i++) if (funcs[i].n > ipStride) ipStride = funcs[i].n;
+  if (ipStride < 1) ipStride = 1;
+  ipMap = malloc(sizeof(int) * (size_t)nfunc * (size_t)ipStride);
+  if (!ipMap) diep("out of memory");
   for (int i = 0; i < nfunc; i++) emit_func(i, maxSlot, nlStr);
   emit_itoa();
   patch_code();

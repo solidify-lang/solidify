@@ -29,7 +29,7 @@ enum {
 };
 
 typedef struct { uint8_t op, a, b, c; uint32_t x; int64_t imm; } RIns;
-typedef struct { RIns code[16384]; int n; char *name; int argc; } RFunc;
+typedef struct { RIns *code; int n; int cap; char *name; int argc; } RFunc;
 
 static RFunc rf[256];
 static int nrf;
@@ -77,7 +77,12 @@ static int bindreg(const char *name, int reg) {
 }
 static void rem(int op, int a, int b, int c, uint32_t x, int64_t imm) {
   RFunc *f = &rf[curFn];
-  if (f->n >= 16384) rdie("function too large");
+  if (f->n >= f->cap) {
+    int ncap = f->cap ? f->cap * 2 : 1024;
+    RIns *nc = realloc(f->code, sizeof(RIns) * (size_t)ncap);
+    if (!nc) rdie("out of memory");
+    f->code = nc; f->cap = ncap;
+  }
   RIns *p = &f->code[f->n++];
   p->op = op; p->a = a; p->b = b; p->c = c; p->x = x; p->imm = imm;
 }
@@ -734,9 +739,7 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
 
 int main(int argc, char **argv) {
   if (argc < 2) { fprintf(stderr, "rvm: usage: rvm <file.sld>\n"); return 1; }
-  FILE *fp = fopen(argv[1], "rb");
-  if (!fp) { perror(argv[1]); return 1; }
-  slen = fread(src, 1, sizeof(src) - 1, fp); fclose(fp); src[slen] = 0;
+  loadFile(argv[1]);
   lex();
   Node *prog = program();
   for (int i = 0; i < prog->nkids; i++) {
