@@ -42,10 +42,19 @@ over ranges, `break`/`continue`, arithmetic and comparison operators
 (including word operators `and`/`or`), string literals, and the intrinsics
 listed above.
 
-Not yet supported by the C VM parsers: arrays and slices, structs/classes,
-enums and `match`, macros, modules beyond `std/`, and file I/O intrinsics
-(`$open`/`$read` are stubs returning -1). For those programs use the
-native compiler pipeline (`tools/build-aot.ps1`) or the browser
+Now supported in both C VMs: dynamic arrays with literals, indexing,
+slicing, `.len`, indexed assignment (`xs[i] = v`, `xs[i] += v`), string
+indexing and concatenation, `for` over ranges and arrays (including
+`for i, v in xs`), assignments and compound assignments, stepped
+`while`, `do ... while`, `break`/`continue`, and calls with up to 12
+arguments in the register VM. The standard library modules `std/io`,
+`std/str`, `std/math`, `std/sort`, `std/mem`, and `std/assert` work,
+including sorting a dynamic array in place.
+
+Not yet supported by the C VM parsers: structs/classes with fields,
+enums and `match`, macros, modules beyond `std/`, and file I/O
+intrinsics (`$open`/`$read` are stubs returning -1). For those programs
+use the native compiler pipeline (`tools/build-aot.ps1`) or the browser
 interpreter, which implement the full language.
 
 ## Parallel execution

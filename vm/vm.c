@@ -173,7 +173,8 @@ static void die(const char *s) { fprintf(stderr, "vm: %s\n", s); exit(1); }
 
 typedef enum { N_PROG, N_FUNC, N_BLOCK, N_LET, N_RET, N_IF, N_WHILE, N_FOR,
   N_EXPRSTMT, N_CALL, N_BIN, N_UN, N_NUM, N_STR, N_VAR, N_RANGE,
-  N_ASSIGN, N_DO, N_BREAK, N_CONTINUE } NodeKind;
+  N_ASSIGN, N_DO, N_BREAK, N_CONTINUE,
+  N_ARRAYLIT, N_INDEX, N_MEMBER, N_ASSIGNIDX } NodeKind;
 
 typedef struct Node Node;
 struct Node {
@@ -192,12 +193,22 @@ static void addkid(Node *p, Node *k) { if (p->nkids >= 512) die("too many child 
 
 static Node *expr(void);
 
-static Node *primary(void) {
+static Node *primary(void);
+static Node *primaryAtom(void) {
   Tok *t = cur();
   if (t->k == TK_NUM) { tp++; Node *p = newnode(N_NUM); p->n = t->n; return p; }
   if (t->k == TK_STR) { tp++; Node *p = newnode(N_STR); strcpy(p->s, t->s); return p; }
   if (eat("(")) { Node *p = expr(); expect(")"); return p; }
   if (eat("-")) { Node *p = newnode(N_UN); strcpy(p->s, "-"); p->a = primary(); return p; }
+  if (eat("[")) {
+    Node *p = newnode(N_ARRAYLIT);
+    while (!at("]") && cur()->k != TK_EOF) {
+      addkid(p, expr());
+      if (!eat(",")) break;
+    }
+    expect("]");
+    return p;
+  }
   if (t->k == TK_ID) {
     tp++;
     if (at("(")) {
@@ -216,12 +227,38 @@ static Node *primary(void) {
   return NULL;
 }
 
+static Node *primary(void) {
+  Node *e = primaryAtom();
+  for (;;) {
+    if (at("[")) {
+      tp++;
+      Node *idx = expr();
+      expect("]");
+      Node *p = newnode(N_INDEX);
+      p->a = e; p->b = idx; e = p;
+      continue;
+    }
+    if (cur()->k == TK_SYM && !strcmp(cur()->s, ".")) {
+      tp++;
+      if (cur()->k != TK_ID) die("expected member name after '.'");
+      Node *p = newnode(N_MEMBER);
+      strcpy(p->s, cur()->s); tp++;
+      p->a = e; e = p;
+      continue;
+    }
+    break;
+  }
+  return e;
+}
+
+static int noRange;
 static Node *binexpr(int min) {
   Node *l = primary();
   while (1) {
     char op[4]; int prec = 0;
     const char *s = cur()->s;
-    if (!strcmp(s, "||") || !strcmp(s, "or")) prec = 1;
+    if (!strcmp(s, "..")) prec = noRange ? 0 : 1;
+    else if (!strcmp(s, "||") || !strcmp(s, "or")) prec = 1;
     else if (!strcmp(s, "&&") || !strcmp(s, "and")) prec = 2;
     else if (!strcmp(s, "==") || !strcmp(s, "!=")) prec = 3;
     else if (!strcmp(s, "<") || !strcmp(s, "<=") || !strcmp(s, ">") || !strcmp(s, ">=")) prec = 4;
@@ -237,34 +274,44 @@ static Node *binexpr(int min) {
 }
 static Node *expr(void) { return binexpr(1); }
 
+static int assignOpAhead(int *advOut) {
+  if (tp >= nt) return -1;
+  Tok *t1 = &toks[tp];
+  if (t1->k == TK_SYM && !strcmp(t1->s, "=")) { *advOut = 1; return 0; }
+  if (tp + 1 < nt) {
+    Tok *t2 = &toks[tp + 1];
+    if (t1->k == TK_SYM && t2->k == TK_SYM && !strcmp(t2->s, "=")) {
+      if (!strcmp(t1->s, "+")) { *advOut = 2; return 1; }
+      if (!strcmp(t1->s, "-")) { *advOut = 2; return 2; }
+      if (!strcmp(t1->s, "*")) { *advOut = 2; return 3; }
+      if (!strcmp(t1->s, "/")) { *advOut = 2; return 4; }
+      if (!strcmp(t1->s, "%")) { *advOut = 2; return 5; }
+      if (!strcmp(t1->s, "&")) { *advOut = 2; return 6; }
+      if (!strcmp(t1->s, "|")) { *advOut = 2; return 7; }
+      if (!strcmp(t1->s, "^")) { *advOut = 2; return 8; }
+    }
+  }
+  if (tp + 2 < nt) {
+    Tok *t2 = &toks[tp + 1];
+    Tok *t3 = &toks[tp + 2];
+    if (t1->k == TK_SYM && t2->k == TK_SYM && t3->k == TK_SYM && !strcmp(t3->s, "=")) {
+      if (!strcmp(t1->s, "<") && !strcmp(t2->s, "<")) { *advOut = 3; return 9; }
+      if (!strcmp(t1->s, ">") && !strcmp(t2->s, ">")) { *advOut = 3; return 10; }
+    }
+  }
+  return -1;
+}
 static Node *tryAssign(void) {
   int save = tp;
-  if (cur()->k != TK_ID || tp + 3 >= nt) return NULL;
-  Tok *t1 = &toks[tp + 1];
-  Tok *t2 = &toks[tp + 2];
-  Tok *t3 = &toks[tp + 3];
-  int code = -1, adv = 0;
-  if (t1->k == TK_SYM && !strcmp(t1->s, "=")) { code = 0; adv = 2; }
-  else if (t1->k == TK_SYM && t2->k == TK_SYM && !strcmp(t2->s, "=")) {
-    if (!strcmp(t1->s, "+")) { code = 1; adv = 3; }
-    else if (!strcmp(t1->s, "-")) { code = 2; adv = 3; }
-    else if (!strcmp(t1->s, "*")) { code = 3; adv = 3; }
-    else if (!strcmp(t1->s, "/")) { code = 4; adv = 3; }
-    else if (!strcmp(t1->s, "%")) { code = 5; adv = 3; }
-    else if (!strcmp(t1->s, "&")) { code = 6; adv = 3; }
-    else if (!strcmp(t1->s, "|")) { code = 7; adv = 3; }
-    else if (!strcmp(t1->s, "^")) { code = 8; adv = 3; }
-  }
-  if (code < 0 && t1->k == TK_SYM && t2->k == TK_SYM && t3->k == TK_SYM && !strcmp(t3->s, "=")) {
-    if (!strcmp(t1->s, "<") && !strcmp(t2->s, "<")) { code = 9; adv = 4; }
-    else if (!strcmp(t1->s, ">") && !strcmp(t2->s, ">")) { code = 10; adv = 4; }
-  }
-  if (code < 0) { tp = save; return NULL; }
-  Node *p = newnode(N_ASSIGN);
-  strcpy(p->s, cur()->s);
-  p->n = code;
+  Node *lhs = primary();
+  int adv = 0;
+  int code = assignOpAhead(&adv);
+  if (code < 0 || (lhs->k != N_VAR && lhs->k != N_INDEX)) { tp = save; return NULL; }
   tp += adv;
-  p->a = expr();
+  Node *p = newnode(lhs->k == N_VAR ? N_ASSIGN : N_ASSIGNIDX);
+  p->n = code;
+  p->a = lhs;
+  p->b = expr();
   return p;
 }
 
@@ -319,9 +366,17 @@ static Node *block(void) {
       expect(";");
     } else if (eat("for")) {
       s = newnode(N_FOR); strcpy(s->s, cur()->s); tp++;
+      if (eat(",")) {
+        Node *v = newnode(N_VAR); strcpy(v->s, cur()->s); tp++;
+        s->c = v;
+      }
       expect("in");
-      Node *lo = expr(); expect(".."); Node *hi = expr();
-      Node *r = newnode(N_RANGE); r->a = lo; r->b = hi; s->a = r; s->b = block();
+      noRange = 1; Node *it = expr(); noRange = 0;
+      if (eat("..")) {
+        Node *hi = expr();
+        Node *r = newnode(N_RANGE); r->a = it; r->b = hi; s->a = r;
+      } else s->a = it;
+      s->b = block();
     } else {
       Node *as = tryAssign();
       if (as) { s = as; expect(";"); }
@@ -356,10 +411,29 @@ static Node *program(void) {
   return p;
 }
 
-typedef enum { V_INT, V_STR } VKind;
+typedef enum { V_INT, V_STR, V_ARR } VKind;
 typedef struct { VKind k; long long i; char *s; } Value;
+typedef struct { int len; int cap; Value *elems; } VArray;
 static Value mkint(long long v) { Value x; x.k = V_INT; x.i = v; x.s = NULL; return x; }
 static Value mkstr(const char *s) { Value x; x.k = V_STR; x.i = 0; x.s = strdup(s); return x; }
+static Value mkarrOf(VArray *a) { Value x; x.k = V_ARR; x.i = a ? a->len : 0; x.s = (char *)a; return x; }
+static VArray *arrNew(int cap) {
+  VArray *a = malloc(sizeof(VArray));
+  if (!a) die("out of memory");
+  a->len = 0; a->cap = cap > 0 ? cap : 4;
+  a->elems = malloc(sizeof(Value) * (size_t)a->cap);
+  if (!a->elems) die("out of memory");
+  return a;
+}
+static void arrPush(VArray *a, Value v) {
+  if (a->len >= a->cap) {
+    a->cap *= 2;
+    Value *ne = realloc(a->elems, sizeof(Value) * (size_t)a->cap);
+    if (!ne) die("out of memory");
+    a->elems = ne;
+  }
+  a->elems[a->len++] = v;
+}
 
 enum {
   OP_PUSH, OP_LOAD, OP_STORE, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD,
@@ -369,7 +443,8 @@ enum {
   OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR,
   OP_PEEK8, OP_POKE8, OP_PEEK32, OP_POKE32, OP_PEEK64, OP_POKE64,
   OP_ALLOC, OP_COPY, OP_LEN, OP_EXIT, OP_WRITE,
-  OP_WADD, OP_WSUB, OP_WMUL, OP_POP
+  OP_WADD, OP_WSUB, OP_WMUL, OP_POP,
+  OP_ARRLIT, OP_IDXGET, OP_IDXSET, OP_SLICE, OP_DUP, OP_SWAP, OP_ROT3, OP_ITNEXTIDX
 };
 
 typedef struct { int op; int a; int b; } Ins;
@@ -450,6 +525,25 @@ static void genexpr(Func *f, Node *n) {
       else if (!strcmp(n->s, "<<")) emit(f, OP_SHL, 0);
       else if (!strcmp(n->s, ">>")) emit(f, OP_SHR, 0);
       else die("bad binary operator");
+      return;
+    case N_ARRAYLIT:
+      for (int i = 0; i < n->nkids; i++) genexpr(f, n->kids[i]);
+      emit(f, OP_ARRLIT, n->nkids);
+      return;
+    case N_INDEX:
+      genexpr(f, n->a);
+      if (n->b->k == N_BIN && !strcmp(n->b->s, "..")) {
+        genexpr(f, n->b->a); genexpr(f, n->b->b);
+        emit(f, OP_SLICE, 0);
+      } else {
+        genexpr(f, n->b);
+        emit(f, OP_IDXGET, 0);
+      }
+      return;
+    case N_MEMBER:
+      if (strcmp(n->s, "len")) die("unsupported member access in stack VM");
+      genexpr(f, n->a);
+      emit(f, OP_LEN, 0);
       return;
     case N_RANGE:
       genexpr(f, n->a); genexpr(f, n->b); return;
@@ -545,9 +639,25 @@ static void gencode(Func *f, Node *n) {
       return;
     case N_ASSIGN: {
       static const int assignOps[] = {0, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR};
-      if (n->n == 0) genexpr(f, n->a);
-      else { emit(f, OP_LOAD, nameidx(n->s)); genexpr(f, n->a); emit(f, assignOps[n->n], 0); }
-      emit(f, OP_STORE, nameidx(n->s));
+      if (n->n == 0) genexpr(f, n->b);
+      else { emit(f, OP_LOAD, nameidx(n->a->s)); genexpr(f, n->b); emit(f, assignOps[n->n], 0); }
+      emit(f, OP_STORE, nameidx(n->a->s));
+      return;
+    }
+    case N_ASSIGNIDX: {
+      static const int assignOps2[] = {0, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR};
+      if (n->n == 0) {
+        genexpr(f, n->a->a); genexpr(f, n->a->b); genexpr(f, n->b);
+        emit(f, OP_IDXSET, 0);
+      } else {
+        int ta = nameidx("__ixarr"), ti = nameidx("__ixidx");
+        genexpr(f, n->a->a); emit(f, OP_STORE, ta);
+        genexpr(f, n->a->b); emit(f, OP_STORE, ti);
+        emit(f, OP_LOAD, ta); emit(f, OP_LOAD, ti); emit(f, OP_IDXGET, 0);
+        genexpr(f, n->b); emit(f, assignOps2[n->n], 0);
+        emit(f, OP_LOAD, ta); emit(f, OP_LOAD, ti);
+        emit(f, OP_ROT3, 0); emit(f, OP_IDXSET, 0);
+      }
       return;
     }
     case N_FOR: {
@@ -555,8 +665,16 @@ static void gencode(Func *f, Node *n) {
       int svB = vmNBrk, svC = vmNCont;
       genexpr(f, n->a); emit(f, OP_ITSTART, 0); emit(f, OP_STORE, it);
       int start = f->n;
-      emit(f, OP_LOAD, it); emit(f, OP_ITNEXT, 0); int j = emitj(f, OP_JZ);
-      emit(f, OP_STORE, nameidx(n->s));
+      emit(f, OP_LOAD, it);
+      int j;
+      if (n->c) {
+        emit(f, OP_ITNEXTIDX, 0); j = emitj(f, OP_JZ);
+        emit(f, OP_STORE, nameidx(n->c->s));
+        emit(f, OP_STORE, nameidx(n->s));
+      } else {
+        emit(f, OP_ITNEXT, 0); j = emitj(f, OP_JZ);
+        emit(f, OP_STORE, nameidx(n->s));
+      }
       gencode(f, n->b);
       for (int i = svC; i < vmNCont; i++) patch(f, vmContList[i], start);
       emit(f, OP_JMP, start); patch(f, j, f->n);
@@ -575,6 +693,7 @@ static int nf;
 static Value *stack;
 static int sp;
 static int itlo[256], ithi[256], itidx[256], nit;
+static Value *itArr[256];
 
 static void push(Value v) { if (!stack) { stack = malloc(sizeof(Value) * 65536); if (!stack) die("out of memory"); } if (sp >= 65536) die("stack overflow"); stack[sp++] = v; }
 static Value pop(void) { if (sp <= 0) die("stack underflow"); return stack[--sp]; }
@@ -623,7 +742,17 @@ static void runfunc(int idx, int argc, Value *args) {
         if (!found) { if (nlocals >= 512) die("too many locals"); locals[nlocals++] = in.a; stack[fr->base + nlocals - 1] = pop(); }
         break;
       }
-      case OP_ADD: { long long b = asint(pop()), a = asint(pop()); push(mkint(a + b)); break; }
+      case OP_ADD: {
+        Value y = pop(), x = pop();
+        if (x.k == V_STR && y.k == V_STR) {
+          size_t lx = strlen(x.s), ly = strlen(y.s);
+          char *nb = malloc(lx + ly + 1);
+          if (!nb) die("out of memory");
+          memcpy(nb, x.s, lx); memcpy(nb + lx, y.s, ly + 1);
+          push(mkstr(nb));
+        } else push(mkint(asint(x) + asint(y)));
+        break;
+      }
       case OP_SUB: { long long b = asint(pop()), a = asint(pop()); push(mkint(a - b)); break; }
       case OP_MUL: { long long b = asint(pop()), a = asint(pop()); push(mkint(a * b)); break; }
       case OP_DIV: { long long b = asint(pop()), a = asint(pop()); if (!b) die("division by zero"); push(mkint(a / b)); break; }
@@ -649,14 +778,34 @@ static void runfunc(int idx, int argc, Value *args) {
       case OP_PRINTINT: builtin_print(pop(), 0); break;
       case OP_ITSTART: {
         if (nit >= 256) die("too many iterators");
-        long long hi = asint(pop()), lo = asint(pop());
-        itlo[nit] = (int)lo; ithi[nit] = (int)hi; itidx[nit] = (int)lo; push(mkint(nit)); nit++;
+        if (sp > 0 && stack[sp - 1].k == V_ARR) {
+          Value arr = pop();
+          VArray *a = (VArray *)arr.s;
+          itArr[nit] = a->elems; itlo[nit] = 0; ithi[nit] = a->len; itidx[nit] = 0;
+          push(mkint(nit)); nit++;
+        } else {
+          long long hi = asint(pop()), lo = asint(pop());
+          itArr[nit] = NULL;
+          itlo[nit] = (int)lo; ithi[nit] = (int)hi; itidx[nit] = (int)lo; push(mkint(nit)); nit++;
+        }
         break;
       }
       case OP_ITNEXT: {
         int id = (int)asint(pop());
         if (itidx[id] >= ithi[id]) { push(mkint(0)); break; }
-        push(mkint(itidx[id]++)); push(mkint(1));
+        if (itArr[id]) push(itArr[id][itidx[id]++]);
+        else push(mkint(itidx[id]++));
+        push(mkint(1));
+        break;
+      }
+      case OP_ITNEXTIDX: {
+        int id = (int)asint(pop());
+        if (itidx[id] >= ithi[id]) { push(mkint(0)); push(mkint(0)); push(mkint(0)); break; }
+        int cur = itidx[id]++;
+        push(mkint(cur));
+        if (itArr[id]) push(itArr[id][cur]);
+        else push(mkint(cur));
+        push(mkint(1));
         break;
       }
       case OP_RET: {
@@ -679,7 +828,7 @@ static void runfunc(int idx, int argc, Value *args) {
       case OP_POKE64: { long long v = asint(pop()), p = asint(pop()); int64_t x = (int64_t)v; memcpy((void *)(uintptr_t)p, &x, 8); push(mkint(0)); break; }
       case OP_ALLOC: push(mkint((long long)(intptr_t)vmAlloc(asint(pop())))); break;
       case OP_COPY: { long long n = asint(pop()), src = asint(pop()), dst = asint(pop()); memmove((void *)(uintptr_t)dst, (void *)(uintptr_t)src, (size_t)n); push(mkint(n)); break; }
-      case OP_LEN: { Value v = pop(); push(mkint(v.k == V_STR ? (long long)strlen(v.s) : 0)); break; }
+      case OP_LEN: { Value v = pop(); push(mkint(v.k == V_STR ? (long long)strlen(v.s) : v.k == V_ARR ? ((VArray *)v.s)->len : 0)); break; }
       case OP_EXIT: exit((int)asint(pop()));
       case OP_WRITE: {
         long long n = asint(pop()); Value buf = pop();
@@ -688,6 +837,62 @@ static void runfunc(int idx, int argc, Value *args) {
         push(mkint(n));
         break;
       }
+      case OP_ARRLIT: {
+        VArray *a = arrNew(in.a > 0 ? in.a : 1);
+        a->len = in.a;
+        for (int i = in.a - 1; i >= 0; i--) a->elems[i] = pop();
+        push(mkarrOf(a));
+        break;
+      }
+      case OP_IDXGET: {
+        long long idx = asint(pop()); Value base = pop();
+        if (base.k == V_ARR) {
+          VArray *a = (VArray *)base.s;
+          if (idx < 0 || idx >= a->len) die("index out of range");
+          push(a->elems[idx]);
+        } else if (base.k == V_STR) {
+          long long len = (long long)strlen(base.s);
+          if (idx < 0 || idx >= len) die("string index out of range");
+          push(mkint((unsigned char)base.s[idx]));
+        } else die("indexing requires an array or string");
+        break;
+      }
+      case OP_IDXSET: {
+        Value val = pop(); long long idx = asint(pop()); Value base = pop();
+        if (base.k == V_ARR) {
+          VArray *a = (VArray *)base.s;
+          if (idx < 0 || idx >= a->len) die("index out of range");
+          a->elems[idx] = val;
+        } else if (base.k == V_STR) {
+          long long len = (long long)strlen(base.s);
+          if (idx < 0 || idx >= len) die("string index out of range");
+          base.s[idx] = (char)(asint(val) & 255);
+        } else die("indexed assignment requires an array or string");
+        push(mkint(0));
+        break;
+      }
+      case OP_SLICE: {
+        long long hi = asint(pop()), lo = asint(pop()); Value base = pop();
+        if (base.k == V_ARR) {
+          VArray *a = (VArray *)base.s;
+          if (lo < 0 || hi < lo || hi > a->len) die("slice out of range");
+          VArray *na = arrNew((int)(hi - lo) > 0 ? (int)(hi - lo) : 1);
+          for (long long i = lo; i < hi; i++) arrPush(na, a->elems[i]);
+          push(mkarrOf(na));
+        } else if (base.k == V_STR) {
+          long long len = (long long)strlen(base.s);
+          if (lo < 0 || hi < lo || hi > len) die("slice out of range");
+          char *nb = malloc((size_t)(hi - lo) + 1);
+          if (!nb) die("out of memory");
+          memcpy(nb, base.s + lo, (size_t)(hi - lo));
+          nb[hi - lo] = 0;
+          push(mkstr(nb));
+        } else die("slicing requires an array or string");
+        break;
+      }
+      case OP_DUP: { Value v = stack[sp - 1]; push(v); break; }
+      case OP_SWAP: { Value t = stack[sp - 1]; stack[sp - 1] = stack[sp - 2]; stack[sp - 2] = t; break; }
+      case OP_ROT3: { Value c = pop(), b = pop(), a = pop(); push(b); push(c); push(a); break; }
       case OP_POP: pop(); break;
       default: die("bad opcode");
     }

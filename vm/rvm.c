@@ -25,7 +25,8 @@ enum {
   R_CMPJMP, R_CMPJMI,
   R_CALLADJ, R_RETOP,
   R_PEEK8, R_POKE8, R_PEEK32, R_POKE32, R_PEEK64, R_POKE64,
-  R_ALLOC, R_COPY, R_LEN, R_EXIT, R_WRITE
+  R_ALLOC, R_COPY, R_LEN, R_EXIT, R_WRITE,
+  R_ARRNEW, R_ARRPUSH, R_IDXGET, R_IDXSET, R_SLICE, R_ITSTARTA, R_ITNEXTA
 };
 
 typedef struct { uint8_t op, a, b, c; uint32_t x; int64_t imm; } RIns;
@@ -279,7 +280,7 @@ static int rexpr(Node *n) {
       for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, nm)) idx = i;
       if (idx < 0) rdie("undefined function");
       int argc = n->nkids;
-      if (argc > 4) rdie("too many arguments");
+      if (argc > 12) rdie("too many arguments");
       if (argc == 1 && n->kids[0]->k == N_BIN && n->kids[0]->b && n->kids[0]->b->k == N_NUM &&
           (!strcmp(n->kids[0]->s, "+") || !strcmp(n->kids[0]->s, "-"))) {
         Node *arg = n->kids[0];
@@ -290,13 +291,46 @@ static int rexpr(Node *n) {
         rem(R_CALLADJ, idx, src, dest, 0, delta);
         return dest;
       }
-      int temps[4];
+      int temps[12];
       for (int i = 0; i < argc; i++) temps[i] = rexpr(n->kids[i]);
       int dest = newreg();
       uint32_t packed = 0;
-      for (int i = 0; i < argc; i++) packed |= ((uint32_t)(temps[i] & 255)) << (8 * i);
-      rem(R_CALL, idx, argc, dest, packed, 0);
+      uint64_t packed2 = 0;
+      for (int i = 0; i < argc; i++) {
+        if (i < 4) packed |= ((uint32_t)(temps[i] & 255)) << (8 * i);
+        else packed2 |= ((uint64_t)(temps[i] & 255)) << (8 * (i - 4));
+      }
+      rem(R_CALL, idx, argc, dest, packed, (int64_t)packed2);
       return dest;
+    }
+    case N_ARRAYLIT: {
+      int arr = newreg();
+      rem(R_ARRNEW, arr, 0, 0, 0, 0);
+      for (int i = 0; i < n->nkids; i++) {
+        int v = rexpr(n->kids[i]);
+        rem(R_ARRPUSH, arr, v, 0, 0, 0);
+      }
+      return arr;
+    }
+    case N_INDEX: {
+      int base = rexpr(n->a);
+      if (n->b->k == N_BIN && !strcmp(n->b->s, "..")) {
+        int lo = rexpr(n->b->a), hi = rexpr(n->b->b);
+        int dst = newreg();
+        rem(R_SLICE, dst, base, lo, hi, 0);
+        return dst;
+      }
+      int idx = rexpr(n->b);
+      int dst = newreg();
+      rem(R_IDXGET, dst, base, idx, 0, 0);
+      return dst;
+    }
+    case N_MEMBER: {
+      if (strcmp(n->s, "len")) rdie("unsupported member access in register VM");
+      int base = rexpr(n->a);
+      int dst = newreg();
+      rem(R_LEN, dst, base, 0, 0, 0);
+      return dst;
     }
     default: rdie("unsupported expression");
   }
@@ -361,7 +395,23 @@ static void rstmt(Node *n) {
       int saveB = nBreak, saveC = nCont;
       int lo = 0, hi = 0;
       if (n->a && n->a->k == N_RANGE) { lo = rexpr(n->a->a); hi = rexpr(n->a->b); }
-      else rdie("rvm: only range iteration is supported");
+      else {
+        int base = rexpr(n->a);
+        int state = newreg(), idxR = newreg(), valR = newreg(), contR = newreg();
+        rem(R_ITSTARTA, base, state, 0, 0, 0);
+        int astart = rf[curFn].n;
+        rem(R_ITNEXTA, state, idxR, valR, contR, 0);
+        int ajz = remj(R_JZ, contR);
+        if (n->c) { bindreg(n->s, idxR); bindreg(n->c->s, valR); }
+        else bindreg(n->s, valR);
+        rstmt(n->b);
+        for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
+        rem(R_JMP, 0, 0, 0, (uint32_t)astart, 0);
+        rpatch(ajz, rf[curFn].n);
+        for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
+        nBreak = saveB; nCont = saveC;
+        return;
+      }
       int state = newreg(), idx = newreg(), val = newreg(), cont = newreg();
       rem(R_ITSTART, lo, hi, state, 0, 0);
       int start = rf[curFn].n;
@@ -401,14 +451,31 @@ static void rstmt(Node *n) {
     case N_ASSIGN: {
       static const int assignROps[] = {0, R_ADD, R_SUB, R_MUL, R_DIV, R_MOD, R_BAND, R_BOR, R_BXOR, R_SHL, R_SHR};
       if (n->n == 0) {
-        int v = rexpr(n->a);
-        rstoreName(n->s, v);
+        int v = rexpr(n->b);
+        rstoreName(n->a->s, v);
       } else {
-        int cur = revalName(n->s);
-        int rhs = rexpr(n->a);
+        int cur = revalName(n->a->s);
+        int rhs = rexpr(n->b);
         int out = newreg();
         rem(assignROps[n->n], out, cur, rhs, 0, 0);
-        rstoreName(n->s, out);
+        rstoreName(n->a->s, out);
+      }
+      return;
+    }
+    case N_ASSIGNIDX: {
+      static const int assignROps2[] = {0, R_ADD, R_SUB, R_MUL, R_DIV, R_MOD, R_BAND, R_BOR, R_BXOR, R_SHL, R_SHR};
+      int base = rexpr(n->a->a);
+      int idx = rexpr(n->a->b);
+      if (n->n == 0) {
+        int v = rexpr(n->b);
+        rem(R_IDXSET, base, idx, v, 0, 0);
+      } else {
+        int old = newreg();
+        rem(R_IDXGET, old, base, idx, 0, 0);
+        int rhs = rexpr(n->b);
+        int out = newreg();
+        rem(assignROps2[n->n], out, old, rhs, 0, 0);
+        rem(R_IDXSET, base, idx, out, 0, 0);
       }
       return;
     }
@@ -429,7 +496,7 @@ static void compileFunc(Node *f) {
   rem(R_HALT, 0, 0, 0, 0, 0);
 }
 
-typedef struct { int64_t len, idx, data; } RIState;
+typedef struct { int64_t len, idx, data; Value *elems; } RIState;
 static _Thread_local RIState rist[256];
 static _Thread_local int nrist;
 typedef struct { int64_t regs[NREGS]; uint8_t type[NREGS]; } RFrame;
@@ -440,11 +507,42 @@ static _Thread_local int running;
 static int64_t rv(int r) { return rframes[rnf - 1].regs[r & 255]; }
 static void setrv(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 0; } }
 static void setrvstr(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 1; } }
+static void setrvarr(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 2; } }
+static Value regValue(int r) {
+  int t = rframes[rnf - 1].type[r & 255];
+  int64_t v = rframes[rnf - 1].regs[r & 255];
+  Value x;
+  if (t == 1) { x.k = V_STR; x.i = 0; x.s = (char *)(uintptr_t)v; }
+  else if (t == 2) { x.k = V_ARR; x.i = ((VArray *)(uintptr_t)v)->len; x.s = (char *)(uintptr_t)v; }
+  else { x.k = V_INT; x.i = v; x.s = NULL; }
+  return x;
+}
+static void setRegValue(int r, Value v) {
+  if (v.k == V_STR) setrvstr(r, (int64_t)(intptr_t)v.s);
+  else if (v.k == V_ARR) setrvarr(r, (int64_t)(intptr_t)v.s);
+  else setrv(r, v.i);
+}
 
 static pthread_mutex_t printMutex = PTHREAD_MUTEX_INITIALIZER;
-static void rprint(int64_t v, int nl, int isStr) {
+static void printValueLocked(Value v) {
+  if (v.k == V_STR) fputs(v.s, stdout);
+  else if (v.k == V_ARR) {
+    VArray *a = (VArray *)v.s;
+    putchar('[');
+    for (int i = 0; i < a->len; i++) {
+      if (i) fputs(", ", stdout);
+      printValueLocked(a->elems[i]);
+    }
+    putchar(']');
+  } else printf("%" PRId64, (int64_t)v.i);
+}
+static void rprint(int64_t v, int nl, int type) {
   pthread_mutex_lock(&printMutex);
-  if (isStr) printf("%s", (char *)(intptr_t)v);
+  if (type == 1) fputs((char *)(intptr_t)v, stdout);
+  else if (type == 2) {
+    Value x; x.k = V_ARR; x.i = ((VArray *)(uintptr_t)v)->len; x.s = (char *)(uintptr_t)v;
+    printValueLocked(x);
+  }
   else printf("%" PRId64, v);
   if (nl) putchar('\n');
   pthread_mutex_unlock(&printMutex);
@@ -470,6 +568,7 @@ static int64_t binopval(int op, int64_t a, int64_t b) {
 typedef struct Task {
   int func, argc;
   int64_t args[4];
+  uint8_t types[4];
   int64_t result;
   _Atomic int done;
   pthread_t owner;
@@ -489,7 +588,7 @@ static int nworkers;
 static _Atomic long nSpawn, nHelp;
 static long parMin = 28;
 
-static int64_t runRFunc(int idx, int argc, int64_t *args);
+static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types);
 
 static void taskPush(Task *t) {
   Task *old = atomic_load(&stackTop);
@@ -515,7 +614,7 @@ static void *workerMain(void *arg) {
   for (;;) {
     Task *t = taskPop();
     if (t) {
-      int64_t v = runRFunc(t->func, t->argc, t->args);
+      int64_t v = runRFunc(t->func, t->argc, t->args, t->types);
       completeTask(t, v);
       continue;
     }
@@ -527,15 +626,15 @@ static void *workerMain(void *arg) {
       if (atomic_load(&stopFlag)) return NULL;
       continue;
     }
-    int64_t v = runRFunc(t->func, t->argc, t->args);
+    int64_t v = runRFunc(t->func, t->argc, t->args, t->types);
     completeTask(t, v);
   }
 }
-static Task *submitTask(int func, int argc, int64_t *args) {
+static Task *submitTask(int func, int argc, int64_t *args, uint8_t *types) {
   Task *t = calloc(1, sizeof(Task));
   if (!t) rdie("out of memory");
   t->func = func; t->argc = argc; t->owner = pthread_self();
-  for (int i = 0; i < argc && i < 4; i++) t->args[i] = args[i];
+  for (int i = 0; i < argc && i < 4; i++) { t->args[i] = args[i]; t->types[i] = types ? types[i] : 0; }
   atomic_fetch_add(&nSpawn, 1);
   Task *old = atomic_load(&allTasks);
   do { t->regNext = old; } while (!atomic_compare_exchange_weak(&allTasks, &old, t));
@@ -553,7 +652,7 @@ static int64_t waitTask(Task *t) {
     Task *mine = taskPop();
     if (mine) {
       atomic_fetch_add(&nHelp, 1);
-      int64_t v = runRFunc(mine->func, mine->argc, mine->args);
+      int64_t v = runRFunc(mine->func, mine->argc, mine->args, mine->types);
       completeTask(mine, v);
       continue;
     }
@@ -611,12 +710,11 @@ static void poolStop(void) {
   poolOn = 0;
 }
 
-static int64_t runRFunc(int idx, int argc, int64_t *args) {
+static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
   RFunc *f = &rf[idx];
   if (rnf >= 128) rdie("call depth exceeded");
   RFrame *fr = &rframes[rnf++];
-  for (int i = 0; i < argc && i < 4; i++) fr->type[i + 1] = 0;
-  for (int i = 0; i < argc && i < 4; i++) { fr->regs[i + 1] = args[i]; fr->type[i + 1] = 0; }
+  for (int i = 0; i < argc && i < 12; i++) { fr->regs[i + 1] = args[i]; fr->type[i + 1] = types ? types[i] : 0; }
   int ip = 0;
   while (1) {
     RIns *in = &f->code[ip++];
@@ -625,7 +723,17 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
       case R_MOV: setrv(in->a, rv(in->b)); rframes[rnf - 1].type[in->a & 255] = rframes[rnf - 1].type[in->b & 255]; break;
       case R_MOVI: setrv(in->a, in->imm); break;
       case R_STR: setrvstr(in->a, (int64_t)(intptr_t)rstr[in->x]); break;
-      case R_ADD: a = rv(in->b); b = rv(in->c); setrv(in->a, a + b); break;
+      case R_ADD: {
+        if (rframes[rnf - 1].type[in->b & 255] == 1 && rframes[rnf - 1].type[in->c & 255] == 1) {
+          char *x = (char *)(uintptr_t)rv(in->b), *y = (char *)(uintptr_t)rv(in->c);
+          size_t lx = strlen(x), ly = strlen(y);
+          char *nb = malloc(lx + ly + 1);
+          if (!nb) rdie("out of memory");
+          memcpy(nb, x, lx); memcpy(nb + lx, y, ly + 1);
+          setrvstr(in->a, (int64_t)(intptr_t)nb);
+        } else { a = rv(in->b); b = rv(in->c); setrv(in->a, a + b); }
+        break;
+      }
       case R_SUB: a = rv(in->b); b = rv(in->c); setrv(in->a, a - b); break;
       case R_MUL: a = rv(in->b); b = rv(in->c); setrv(in->a, a * b); break;
       case R_DIV: a = rv(in->b); b = rv(in->c); if (!b) rdie("division by zero"); setrv(in->a, a / b); break;
@@ -648,13 +756,18 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
       case R_JZ: if (!rv(in->a)) ip = in->x; break;
       case R_JNZ: if (rv(in->a)) ip = in->x; break;
       case R_CALL: {
-        int64_t args[4];
-        for (int i = 0; i < in->b && i < 4; i++) args[i] = rv((in->x >> (8 * i)) & 255);
+        int64_t args[12];
+        uint8_t atypes[12];
+        for (int i = 0; i < in->b && i < 12; i++) {
+          int sr = i < 4 ? ((in->x >> (8 * i)) & 255) : (int)(((uint64_t)in->imm >> (8 * (i - 4))) & 255);
+          args[i] = rv(sr);
+          atypes[i] = rframes[rnf - 1].type[sr & 255];
+        }
         int64_t result;
-        if (in->b >= 1 && shouldSpawn(args[0]) && rnf < 90) {
-          Task *t = submitTask(in->a, in->b, args);
+        if (in->b >= 1 && in->b <= 4 && shouldSpawn(args[0]) && rnf < 90) {
+          Task *t = submitTask(in->a, in->b, args, atypes);
           result = waitTask(t);
-        } else result = runRFunc(in->a, in->b, args);
+        } else result = runRFunc(in->a, in->b, args, atypes);
         setrv(in->c, result);
         break;
       }
@@ -702,10 +815,12 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
         int64_t cargs[1];
         cargs[0] = rv(in->b) - in->imm;
         int64_t result;
+        uint8_t atypes1[1];
+        atypes1[0] = rframes[rnf - 1].type[in->b & 255];
         if (shouldSpawn(cargs[0]) && rnf < 90) {
-          Task *t = submitTask(in->a, 1, cargs);
+          Task *t = submitTask(in->a, 1, cargs, atypes1);
           result = waitTask(t);
-        } else result = runRFunc(in->a, 1, cargs);
+        } else result = runRFunc(in->a, 1, cargs, atypes1);
         setrv(in->c, result);
         break;
       }
@@ -721,12 +836,85 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
       case R_POKE64: { int64_t x = rv(in->b); memcpy((void *)(uintptr_t)rv(in->a), &x, 8); break; }
       case R_ALLOC: setrv(in->a, (int64_t)(intptr_t)vmAlloc(rv(in->b))); break;
       case R_COPY: memmove((void *)(uintptr_t)rv(in->a), (void *)(uintptr_t)rv(in->b), (size_t)rv(in->c)); break;
-      case R_LEN: setrv(in->a, rframes[rnf - 1].type[in->b & 255] == 1 ? (int64_t)strlen((char *)(uintptr_t)rv(in->b)) : 0); break;
+      case R_LEN: {
+        int t = rframes[rnf - 1].type[in->b & 255];
+        setrv(in->a, t == 1 ? (int64_t)strlen((char *)(uintptr_t)rv(in->b)) : t == 2 ? ((VArray *)(uintptr_t)rv(in->b))->len : 0);
+        break;
+      }
       case R_EXIT: exit((int)rv(in->a));
       case R_WRITE: {
         pthread_mutex_lock(&printMutex);
         fwrite((void *)(uintptr_t)rv(in->a), 1, (size_t)rv(in->b), stdout);
         pthread_mutex_unlock(&printMutex);
+        break;
+      }
+      case R_ARRNEW: setrvarr(in->a, (int64_t)(intptr_t)arrNew(4)); break;
+      case R_ARRPUSH: arrPush((VArray *)(uintptr_t)rv(in->a), regValue(in->b)); break;
+      case R_IDXGET: {
+        int64_t idx = rv(in->c);
+        int bt = rframes[rnf - 1].type[in->b & 255];
+        if (bt == 2) {
+          VArray *a = (VArray *)(uintptr_t)rv(in->b);
+          if (idx < 0 || idx >= a->len) rdie("index out of range");
+          setRegValue(in->a, a->elems[idx]);
+        } else if (bt == 1) {
+          char *str = (char *)(uintptr_t)rv(in->b);
+          if (idx < 0 || idx >= (int64_t)strlen(str)) rdie("string index out of range");
+          setrv(in->a, (unsigned char)str[idx]);
+        } else rdie("indexing requires an array or string");
+        break;
+      }
+      case R_IDXSET: {
+        int bt = rframes[rnf - 1].type[in->a & 255];
+        int64_t idx = rv(in->b);
+        if (bt == 2) {
+          VArray *a = (VArray *)(uintptr_t)rv(in->a);
+          if (idx < 0 || idx >= a->len) rdie("index out of range");
+          a->elems[idx] = regValue(in->c);
+        } else if (bt == 1) {
+          char *str = (char *)(uintptr_t)rv(in->a);
+          if (idx < 0 || idx >= (int64_t)strlen(str)) rdie("string index out of range");
+          str[idx] = (char)(rv(in->c) & 255);
+        } else rdie("indexed assignment requires an array or string");
+        break;
+      }
+      case R_SLICE: {
+        int bt = rframes[rnf - 1].type[in->b & 255];
+        int64_t lo = rv(in->c), hi = rv(in->x);
+        if (bt == 2) {
+          VArray *a = (VArray *)(uintptr_t)rv(in->b);
+          if (lo < 0 || hi < lo || hi > a->len) rdie("slice out of range");
+          VArray *na = arrNew(hi - lo > 0 ? (int)(hi - lo) : 1);
+          for (int64_t i = lo; i < hi; i++) arrPush(na, a->elems[i]);
+          setrvarr(in->a, (int64_t)(intptr_t)na);
+        } else if (bt == 1) {
+          char *str = (char *)(uintptr_t)rv(in->b);
+          int64_t len = (int64_t)strlen(str);
+          if (lo < 0 || hi < lo || hi > len) rdie("slice out of range");
+          char *nb = malloc((size_t)(hi - lo) + 1);
+          if (!nb) rdie("out of memory");
+          memcpy(nb, str + lo, (size_t)(hi - lo));
+          nb[hi - lo] = 0;
+          setrvstr(in->a, (int64_t)(intptr_t)nb);
+        } else rdie("slicing requires an array or string");
+        break;
+      }
+      case R_ITSTARTA: {
+        if (rframes[rnf - 1].type[in->a & 255] != 2) rdie("for loop requires a range or array");
+        if (nrist >= 256) rdie("too many iterators");
+        VArray *a = (VArray *)(uintptr_t)rv(in->a);
+        RIState *st = &rist[nrist];
+        st->elems = a->elems; st->len = a->len; st->idx = 0; st->data = 0;
+        setrv(in->b, nrist++);
+        break;
+      }
+      case R_ITNEXTA: {
+        RIState *st = &rist[rv(in->a)];
+        if (st->idx >= st->len) { setrv(in->x, 0); break; }
+        setrv(in->b, st->idx);
+        setRegValue(in->c, st->elems[st->idx]);
+        st->idx++;
+        setrv(in->x, 1);
         break;
       }
       case R_LOADG: setrv(in->a, atomic_load(&globals[in->x])); break;
@@ -750,7 +938,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, "main")) mainIdx = i;
   if (mainIdx < 0) rdie("no main function");
   poolStart();
-  runRFunc(mainIdx, 0, NULL);
+  runRFunc(mainIdx, 0, NULL, NULL);
   poolStop();
   if (getenv("RVM_DEBUG_POOL")) fprintf(stderr, "pool: spawned=%ld helped=%ld workers=%d\n", atomic_load(&nSpawn), atomic_load(&nHelp), nworkers);
   printf("\nexit 0\n");
