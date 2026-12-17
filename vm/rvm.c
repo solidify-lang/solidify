@@ -27,7 +27,8 @@ enum {
   R_PEEK8, R_POKE8, R_PEEK32, R_POKE32, R_PEEK64, R_POKE64,
   R_ALLOC, R_COPY, R_LEN, R_EXIT, R_WRITE,
   R_ARRNEW, R_ARRPUSH, R_IDXGET, R_IDXSET, R_SLICE, R_ITSTARTA, R_ITNEXTA,
-  R_BANDI, R_BORI, R_BXORI, R_SHLI, R_SHRI
+  R_BANDI, R_BORI, R_BXORI, R_SHLI, R_SHRI,
+  R_ITEND
 };
 
 typedef struct { uint8_t op, a, b, c; uint32_t x; int64_t imm; } RIns;
@@ -346,8 +347,10 @@ static int rexpr(Node *n) {
       int arr = newreg();
       rem(R_ARRNEW, arr, 0, 0, 0, 0);
       for (int i = 0; i < n->nkids; i++) {
+        int saved = nextReg;
         int v = rexpr(n->kids[i]);
         rem(R_ARRPUSH, arr, v, 0, 0, 0);
+        if (v >= saved) nextReg = saved;
       }
       return arr;
     }
@@ -446,8 +449,9 @@ static void rstmt(Node *n) {
         rstmt(n->b);
         for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
         rem(R_JMP, 0, 0, 0, (uint32_t)astart, 0);
-        rpatch(ajz, rf[curFn].n);
-        for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
+        { int exitPos = rf[curFn].n; rem(R_ITEND, state, 0, 0, 0, 0);
+          rpatch(ajz, exitPos);
+          for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], exitPos); }
         nBreak = saveB; nCont = saveC;
         return;
       }
@@ -461,8 +465,9 @@ static void rstmt(Node *n) {
       rstmt(n->b);
       for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
       rem(R_JMP, 0, 0, 0, (uint32_t)start, 0);
-      rpatch(jz, rf[curFn].n);
-      for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
+      { int exitPos = rf[curFn].n; rem(R_ITEND, state, 0, 0, 0, 0);
+        rpatch(jz, exitPos);
+        for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], exitPos); }
       nBreak = saveB; nCont = saveC;
       return;
     }
@@ -535,9 +540,8 @@ static void compileFunc(Node *f) {
   rem(R_HALT, 0, 0, 0, 0, 0);
 }
 
-typedef struct { int64_t len, idx, data; Value *elems; } RIState;
+typedef struct { int64_t len, idx, data; Value *elems; int used; } RIState;
 static _Thread_local RIState rist[256];
-static _Thread_local int nrist;
 typedef struct { int64_t regs[NREGS]; uint8_t type[NREGS]; } RFrame;
 static _Thread_local RFrame rframes[128];
 static _Thread_local int rnf;
@@ -818,10 +822,18 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
       case R_PRINTLN: rprint(rv(in->a), 1, rframes[rnf - 1].type[in->a & 255]); break;
       case R_PRINTINT: { pthread_mutex_lock(&printMutex); printf("%" PRId64, rv(in->a)); pthread_mutex_unlock(&printMutex); break; }
       case R_ITSTART: {
-        if (nrist >= 256) rdie("too many iterators");
-        RIState *st = &rist[nrist];
+        int id = -1;
+        for (int i = 0; i < 256; i++) if (!rist[i].used) { id = i; break; }
+        if (id < 0) rdie("too many iterators");
+        RIState *st = &rist[id];
+        st->used = 1; st->elems = NULL;
         st->idx = rv(in->a); st->len = rv(in->b); st->data = 0;
-        setrv(in->c, nrist++);
+        setrv(in->c, id);
+        break;
+      }
+      case R_ITEND: {
+        int id = (int)rv(in->a);
+        if (id >= 0 && id < 256) { rist[id].used = 0; rist[id].elems = NULL; }
         break;
       }
       case R_ITNEXT: {
@@ -945,11 +957,13 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
       }
       case R_ITSTARTA: {
         if (rframes[rnf - 1].type[in->a & 255] != 2) rdie("for loop requires a range or array");
-        if (nrist >= 256) rdie("too many iterators");
+        int id = -1;
+        for (int i = 0; i < 256; i++) if (!rist[i].used) { id = i; break; }
+        if (id < 0) rdie("too many iterators");
         VArray *a = (VArray *)(uintptr_t)rv(in->a);
-        RIState *st = &rist[nrist];
-        st->elems = a->elems; st->len = a->len; st->idx = 0; st->data = 0;
-        setrv(in->b, nrist++);
+        RIState *st = &rist[id];
+        st->used = 1; st->elems = a->elems; st->len = a->len; st->idx = 0; st->data = 0;
+        setrv(in->b, id);
         break;
       }
       case R_ITNEXTA: {

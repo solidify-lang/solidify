@@ -497,7 +497,7 @@ enum {
   OP_PEEK8, OP_POKE8, OP_PEEK32, OP_POKE32, OP_PEEK64, OP_POKE64,
   OP_ALLOC, OP_COPY, OP_LEN, OP_EXIT, OP_WRITE,
   OP_WADD, OP_WSUB, OP_WMUL, OP_POP,
-  OP_ARRLIT, OP_IDXGET, OP_IDXSET, OP_SLICE, OP_DUP, OP_SWAP, OP_ROT3, OP_ITNEXTIDX
+  OP_ARRLIT, OP_IDXGET, OP_IDXSET, OP_SLICE, OP_DUP, OP_SWAP, OP_ROT3, OP_ITNEXTIDX, OP_ITEND
 };
 
 typedef struct { int op; int a; int b; } Ins;
@@ -730,8 +730,10 @@ static void gencode(Func *f, Node *n) {
       }
       gencode(f, n->b);
       for (int i = svC; i < vmNCont; i++) patch(f, vmContList[i], start);
-      emit(f, OP_JMP, start); patch(f, j, f->n);
-      for (int i = svB; i < vmNBrk; i++) patch(f, vmBrkList[i], f->n);
+      emit(f, OP_JMP, start);
+      { int exitPos = f->n; emit(f, OP_LOAD, it); emit(f, OP_ITEND, 0);
+        patch(f, j, exitPos);
+        for (int i = svB; i < vmNBrk; i++) patch(f, vmBrkList[i], exitPos); }
       vmNBrk = svB; vmNCont = svC;
       return;
     }
@@ -747,6 +749,7 @@ static Value *stack;
 static int sp;
 static int itlo[256], ithi[256], itidx[256], nit;
 static Value *itArr[256];
+static unsigned char itUsed[256];
 
 static void push(Value v) { if (!stack) { stack = malloc(sizeof(Value) * 65536); if (!stack) die("out of memory"); } if (sp >= 65536) die("stack overflow"); stack[sp++] = v; }
 static Value pop(void) { if (sp <= 0) die("stack underflow"); return stack[--sp]; }
@@ -830,17 +833,26 @@ static void runfunc(int idx, int argc, Value *args) {
       case OP_PRINTLN: builtin_print(pop(), 1); break;
       case OP_PRINTINT: builtin_print(pop(), 0); break;
       case OP_ITSTART: {
-        if (nit >= 256) die("too many iterators");
+        int id = -1;
+        for (int i = 0; i < 256; i++) if (!itUsed[i]) { id = i; break; }
+        if (id < 0) die("too many iterators");
+        itUsed[id] = 1;
         if (sp > 0 && stack[sp - 1].k == V_ARR) {
           Value arr = pop();
           VArray *a = (VArray *)arr.s;
-          itArr[nit] = a->elems; itlo[nit] = 0; ithi[nit] = a->len; itidx[nit] = 0;
-          push(mkint(nit)); nit++;
+          itArr[id] = a->elems; itlo[id] = 0; ithi[id] = a->len; itidx[id] = 0;
         } else {
           long long hi = asint(pop()), lo = asint(pop());
-          itArr[nit] = NULL;
-          itlo[nit] = (int)lo; ithi[nit] = (int)hi; itidx[nit] = (int)lo; push(mkint(nit)); nit++;
+          itArr[id] = NULL;
+          itlo[id] = (int)lo; ithi[id] = (int)hi; itidx[id] = (int)lo;
         }
+        if (id >= nit) nit = id + 1;
+        push(mkint(id));
+        break;
+      }
+      case OP_ITEND: {
+        int id = (int)asint(pop());
+        if (id >= 0 && id < 256) { itUsed[id] = 0; itArr[id] = NULL; }
         break;
       }
       case OP_ITNEXT: {

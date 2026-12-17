@@ -105,3 +105,13 @@ register backend additionally uses immediate operands (including
 commutative left-literal forms like `48 + digit`), strength reduction
 (multiplication/shift by constants), fused compare-and-branch, fused
 adjusted-argument calls, and fused return operations.
+
+## Versus C
+
+Interleaved benchmarks on the development device (minimum wall time,
+identical results): fib(27) — C 8.4 ms, register VM 22.4 ms, stack VM
+40.8 ms; 2M-iteration LCG — C 9.2 ms, register VM 65.2 ms, stack VM
+138.4 ms; sieve x200 — C 6.2 ms, register VM 21.2 ms, stack VM 28.7 ms.
+Native C is faster because it has no instruction dispatch; the VMs
+trade that for portability, a 167 KB total toolchain footprint, and
+about 20 ms end-to-end compile latency.
