@@ -12,9 +12,18 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $bin = Join-Path $root 'tools/bin'
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 
-$api = Invoke-RestMethod -Uri 'https://api.github.com/repos/foundry-rs/foundry/releases/latest' -TimeoutSec 60
+# Pin Foundry for reproducible CI runs. v1.11.0's anvil fails the
+# build-aot eth_call with MemoryOOG on inputs that v1.10.1 handles, so
+# track a known-good tag by default. Set SOLIDIFY_FOUNDRY_TAG to opt
+# into a different release (or 'latest' for the old floating behavior).
+$foundryTag = if ($env:SOLIDIFY_FOUNDRY_TAG) { $env:SOLIDIFY_FOUNDRY_TAG } else { 'v1.10.1' }
+if ($foundryTag -eq 'latest') {
+    $api = Invoke-RestMethod -Uri 'https://api.github.com/repos/foundry-rs/foundry/releases/latest' -TimeoutSec 60
+} else {
+    $api = Invoke-RestMethod -Uri "https://api.github.com/repos/foundry-rs/foundry/releases/tags/$foundryTag" -TimeoutSec 60
+}
 $zipAsset = $api.assets | Where-Object { $_.name -match 'win32_amd64\.zip$' } | Select-Object -First 1
-if (-not $zipAsset) { throw 'no win32_amd64 Foundry asset in the latest release' }
+if (-not $zipAsset) { throw "no win32_amd64 Foundry asset in release $foundryTag" }
 
 $zip = Join-Path $bin 'foundry.zip'
 Write-Host "downloading $($zipAsset.name) ..."
