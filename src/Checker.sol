@@ -18,6 +18,7 @@ library SolidifyChecker {
         uint32 arity;
         uint8 retCat;
         string retTy;
+        bool hasBody;
     }
 
     struct State {
@@ -127,8 +128,21 @@ library SolidifyChecker {
     }
 
     function addSig(State memory s, string memory name, uint32 fn) internal pure {
-        if (findSig(s, hash(name)) >= 0) {
-            diag(s, fn, string.concat("duplicate definition '", name, "'"));
+        bool hasBody = s.arena.slots[fn].b != AstLib.NIL;
+        int256 fi = findSig(s, hash(name));
+        if (fi >= 0) {
+            uint i = uint256(fi);
+            if (s.sigs[i].hasBody && hasBody) {
+                diag(s, fn, string.concat("duplicate definition '", name, "'"));
+                return;
+            }
+            if (hasBody && !s.sigs[i].hasBody) {
+                (uint8 rc2, string memory rt2) = catOf(s, s.arena.slots[fn].a);
+                s.sigs[i].arity = uint32(s.arena.slots[fn].kids.length);
+                s.sigs[i].retCat = rc2;
+                s.sigs[i].retTy = rt2;
+                s.sigs[i].hasBody = true;
+            }
             return;
         }
         if (s.nsig >= s.sigs.length) { s.overflow = true; return; }
@@ -138,7 +152,8 @@ library SolidifyChecker {
             name: hash(name),
             arity: uint32(s.arena.slots[fn].kids.length),
             retCat: rc,
-            retTy: rt
+            retTy: rt,
+            hasBody: hasBody
         });
     }
 
