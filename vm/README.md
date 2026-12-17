@@ -1,0 +1,63 @@
+# Solidify VM backend
+
+This directory adopts the turboQS C virtual machines as an alternative
+execution backend for Solidify. Programs run directly from source through
+our own lexer, parser, bytecode compiler, and interpreter — no PowerShell,
+no Foundry, and no EVM are involved.
+
+## Build and run
+
+```sh
+cc -O2 -pthread -o vm/rvm vm/rvm.c
+./vm/rvm examples/hello_std.sld
+./vm/rvm examples/fizzbuzz.sld
+```
+
+or through the helper script:
+
+```sh
+sh tools/run-vm.sh examples/hello_world.sld
+```
+
+Two engines share the parser in `vm.c`:
+
+- `vm.c` — the original stack VM (`turboqs_vm`).
+- `rvm.c` — the register VM: 32/256 virtual registers, three-address
+  instructions, immediate operands, fused compare-and-branch, and an
+  optional thread pool for large recursive calls.
+
+## Standard library
+
+`use "std/io"`, `use "std/str"`, `use "std/math"`, and `use "std/assert"`
+are expanded from `stdlib_data.h`, generated from the `std/` sources in
+this repository. Intrinsics supported by the VM include `$write`, `$print`,
+`$println`, `$peek8/$poke8`, `$peek32/$poke32`, `$peek64/$poke64`, `$alloc`,
+`$copy`, `$len`, `$exit`, and the wrapping arithmetic intrinsics.
+
+## Supported subset
+
+Functions and recursion, `let` (including `mut`), assignments and compound
+assignments, `if`/`else if`/`else`, stepped `while`, `do ... while`, `for`
+over ranges, `break`/`continue`, arithmetic and comparison operators
+(including word operators `and`/`or`), string literals, and the intrinsics
+listed above.
+
+Not yet supported by the C VM parsers: arrays and slices, structs/classes,
+enums and `match`, macros, modules beyond `std/`, and file I/O intrinsics
+(`$open`/`$read` are stubs returning -1). For those programs use the
+native compiler pipeline (`tools/build-aot.ps1`) or the browser
+interpreter, which implement the full language.
+
+## Parallel execution
+
+`rvm` can run large recursive calls on multiple cores:
+
+```sh
+./vm/rvm examples/fizzbuzz.sld
+RVM_THREADS=1 ./vm/rvm bench.sld   # force sequential
+RVM_PAR_MIN=24 ./vm/rvm bench.sld  # spawn threshold
+```
+
+Frames are thread-local and the task queue is lock-free. On
+affinity-restricted devices (for example four efficiency cores) the gain
+is neutral; on unrestricted multicore hardware it scales with cores.
