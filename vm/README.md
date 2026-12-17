@@ -76,6 +76,29 @@ literal `0` assigns to any pointer, records auto-reference to
 `*Record` parameters, class methods are resolved with or without an
 explicit `self`, and `$`-prefixed intrinsic calls are unchecked.
 
+## External modules
+
+Besides the embedded `std/` modules, `use` accepts file paths resolved
+against the entry file's directory (or absolute). Modules may use other
+modules and are deduplicated by resolved path; see
+`examples/extmain.sld`, `examples/extlib.sld`, and `examples/extsub.sld`.
+
+## Performance and memory
+
+Both engines are lean by construction: AST nodes are ~270 bytes with
+growable child lists (no fixed per-node arrays), variable access in the
+stack VM compiles to direct frame-slot indexing, the register VM reuses
+dead registers per statement (functions of 5000+ statements compile),
+and the type checker allocates its scope tables on demand. A hello-world
+run peaks at ~3.3 MB RSS including libc; the VM binaries are 79 KB
+(stack) and 120 KB (register), stripped. In the toolchain repository,
+`BENCH.md` and `make bench` carry current measurements and a small
+`membench` RSS/time harness.
+
+Known limits: the register VM encodes operands in 8 bits, so a function
+cannot hold more than 255 simultaneously live registers (no spilling);
+the stack VM allows 512 locals per frame.
+
 Not yet supported by the C VM parsers: generics, macros, and modules
 beyond `std/`; file I/O intrinsics (`$open`/`$read` are stubs
 returning -1). For those programs use the native compiler pipeline

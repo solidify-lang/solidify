@@ -25,12 +25,22 @@ static int nt;
 static char *expWork;
 static char *expOut;
 static int expCap;
-static char includedNames[64][48];
+static char includedNames[64][256];
 static int nIncluded;
+static char srcDir[512] = ".";
 
 static const char *curFile = "?";
 static void loadFile(const char *path) {
   curFile = path;
+  {
+    const char *slash = NULL;
+    for (const char *q = path; *q; q++) if (*q == '/' || *q == '\\') slash = q;
+    if (slash) {
+      size_t d = (size_t)(slash - path);
+      if (d >= sizeof(srcDir)) d = sizeof(srcDir) - 1;
+      memcpy(srcDir, path, d); srcDir[d] = 0;
+    } else strcpy(srcDir, ".");
+  }
   FILE *f = fopen(path, "rb");
   if (!f) { perror(path); exit(1); }
   if (fseek(f, 0, SEEK_END) != 0) { fclose(f); die("cannot size input file"); }
@@ -53,42 +63,76 @@ static int alreadyIncluded(const char *name) {
   for (int i = 0; i < nIncluded; i++) if (!strcmp(includedNames[i], name)) return 1;
   return 0;
 }
+static char *readWholeFile(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+  long sz = ftell(f);
+  if (sz < 0 || sz > 4194304) { fclose(f); return NULL; }
+  if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+  char *buf = malloc((size_t)sz + 1);
+  if (!buf) { fclose(f); return NULL; }
+  size_t rd = fread(buf, 1, (size_t)sz, f);
+  fclose(f);
+  buf[rd] = 0;
+  return buf;
+}
 static void expandUses(void) {
-  expCap = slen + 70000;
+  expCap = slen + 131072;
   expWork = malloc((size_t)expCap);
   expOut = malloc((size_t)expCap);
   if (!expWork || !expOut) die("out of memory");
   memcpy(expWork, src, slen + 1);
   for (int pass = 0; pass < 16; pass++) {
-    char *p = strstr(expWork, "use \"std/");
+    char *p = strstr(expWork, "use \"");
     if (!p) break;
     char *q1 = strchr(p, '"');
     char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
     if (!q1 || !q2) die("malformed use statement");
-    char pathbuf[96];
+    char pathbuf[256];
     size_t plen = (size_t)(q2 - q1 - 1);
     if (plen >= sizeof(pathbuf)) die("use path too long");
     memcpy(pathbuf, q1 + 1, plen); pathbuf[plen] = 0;
-    const char *name = pathbuf + 4;
-    char modname[48];
-    size_t nlen = strlen(name);
-    if (nlen >= sizeof(modname)) die("module name too long");
-    strcpy(modname, name);
-    char *dot = strstr(modname, ".sld");
-    if (dot) *dot = 0;
     char *semi = strchr(q2, ';');
     if (!semi) die("malformed use statement");
     const char *repl = "";
-    char replbuf[8192];
-    if (!alreadyIncluded(modname)) {
-      if (nIncluded >= 64) die("too many modules");
-      strcpy(includedNames[nIncluded++], modname);
-      const char *content = findStdSource(modname);
-      if (!content) die("unknown std module in use statement");
-      size_t clen = strlen(content);
-      if (clen >= sizeof(replbuf)) die("std module too large");
-      memcpy(replbuf, content, clen + 1);
-      repl = replbuf;
+    char *heapbuf = NULL;
+    if (!strncmp(pathbuf, "std/", 4)) {
+      const char *name = pathbuf + 4;
+      char modname[64];
+      size_t nlen = strlen(name);
+      if (nlen >= sizeof(modname)) die("module name too long");
+      strcpy(modname, name);
+      char *dot = strstr(modname, ".sld");
+      if (dot) *dot = 0;
+      if (!alreadyIncluded(modname)) {
+        if (nIncluded >= 64) die("too many modules");
+        strcpy(includedNames[nIncluded++], modname);
+        const char *content = findStdSource(modname);
+        if (!content) die("unknown std module in use statement");
+        size_t clen = strlen(content);
+        if (clen >= 65536) die("std module too large");
+        heapbuf = malloc(clen + 1);
+        if (!heapbuf) die("out of memory");
+        memcpy(heapbuf, content, clen + 1);
+        repl = heapbuf;
+      }
+    } else {
+      char modname[256];
+      if (pathbuf[0] == '/') {
+        if (strlen(pathbuf) >= sizeof(modname)) die("module path too long");
+        strcpy(modname, pathbuf);
+      } else {
+        int wr = snprintf(modname, sizeof(modname), "%s/%s", srcDir, pathbuf);
+        if (wr < 0 || wr >= (int)sizeof(modname)) die("module path too long");
+      }
+      if (!alreadyIncluded(modname)) {
+        if (nIncluded >= 64) die("too many modules");
+        strcpy(includedNames[nIncluded++], modname);
+        char *content = readWholeFile(modname);
+        if (!content) { fprintf(stderr, "%s: module not found or too large: %s\n", curFile, modname); exit(1); }
+        repl = content; heapbuf = content;
+      }
     }
     size_t preLen = (size_t)(p - expWork);
     size_t postOff = (size_t)(semi + 1 - expWork);
@@ -99,6 +143,7 @@ static void expandUses(void) {
     memcpy(expOut + preLen, repl, replLen);
     strcpy(expOut + preLen + replLen, expWork + postOff);
     strcpy(expWork, expOut);
+    free(heapbuf);
   }
   size_t len = strlen(expWork);
   char *grown = realloc(src, len + 1);
@@ -210,8 +255,9 @@ struct Node {
   char s[200];
   long long n;
   Node *a, *b, *c;
-  Node *kids[512];
+  Node **kids;
   int nkids;
+  int kcap;
   Type *type;
   int pos;
 };
@@ -221,7 +267,15 @@ static Node *newnode(NodeKind k) {
   p->pos = tp > 0 ? toks[tp - 1].pos : 0;
   return p;
 }
-static void addkid(Node *p, Node *k) { if (p->nkids >= 512) die("too many child nodes"); p->kids[p->nkids++] = k; }
+static void addkid(Node *p, Node *k) {
+  if (p->nkids >= p->kcap) {
+    int nc = p->kcap ? p->kcap * 2 : 8;
+    Node **nk = realloc(p->kids, sizeof(Node *) * (size_t)nc);
+    if (!nk) die("out of memory");
+    p->kids = nk; p->kcap = nc;
+  }
+  p->kids[p->nkids++] = k;
+}
 
 static Node *expr(void);
 
@@ -776,8 +830,8 @@ static Node *program(void) {
 
 typedef struct { const char *name; Type *ty; } CB;
 #define TCHK_SCOPE 64
-#define TCHK_VARS 1024
-static CB tscope[TCHK_SCOPE][TCHK_VARS];
+static CB *tscope[TCHK_SCOPE];
+static int tscopeCap[TCHK_SCOPE];
 static int tscopeN[TCHK_SCOPE];
 static int tdepth;
 
@@ -792,19 +846,34 @@ static int ntglobs;
 static int nTypeErr;
 static Type *curRetType;
 
-static void pushScope(void) { if (tdepth < TCHK_SCOPE) { tscopeN[tdepth] = 0; tdepth++; } }
+static void pushScope(void) {
+  if (tdepth >= TCHK_SCOPE) return;
+  tscopeN[tdepth] = 0;
+  if (!tscope[tdepth]) {
+    tscope[tdepth] = malloc(sizeof(CB) * 32);
+    tscopeCap[tdepth] = tscope[tdepth] ? 32 : 0;
+  }
+  tdepth++;
+}
 static void popScope(void) { if (tdepth > 0) tdepth--; }
 static void bindVar(const char *name, Type *ty) {
-  if (tdepth > 0 && tdepth <= TCHK_SCOPE && tscopeN[tdepth - 1] < TCHK_VARS) {
-    tscope[tdepth - 1][tscopeN[tdepth - 1]].name = name;
-    tscope[tdepth - 1][tscopeN[tdepth - 1]].ty = ty;
-    tscopeN[tdepth - 1]++;
+  if (tdepth <= 0) return;
+  CB *sc = tscope[tdepth - 1];
+  if (!sc) return;
+  if (tscopeN[tdepth - 1] >= tscopeCap[tdepth - 1]) {
+    int nc = tscopeCap[tdepth - 1] * 2;
+    CB *ns = realloc(sc, sizeof(CB) * (size_t)nc);
+    if (!ns) return;
+    tscope[tdepth - 1] = ns; tscopeCap[tdepth - 1] = nc; sc = ns;
   }
+  sc[tscopeN[tdepth - 1]].name = name;
+  sc[tscopeN[tdepth - 1]].ty = ty;
+  tscopeN[tdepth - 1]++;
 }
 static Type *lookupVar(const char *name) {
   for (int i = tdepth - 1; i >= 0; i--)
     for (int j = 0; j < tscopeN[i]; j++)
-      if (!strcmp(tscope[i][j].name, name)) return tscope[i][j].ty;
+      if (tscope[i] && !strcmp(tscope[i][j].name, name)) return tscope[i][j].ty;
   for (int i = 0; i < ntglobs; i++) if (!strcmp(tglobs[i].name, name)) return tglobs[i].ty;
   return NULL;
 }
@@ -1385,7 +1454,7 @@ enum {
 };
 
 typedef struct { int op; int a; int b; } Ins;
-typedef struct { Ins *code; int n; int cap; char *params[64]; int nparams; } Func;
+typedef struct { Ins *code; int n; int cap; char *params[64]; int nparams; int nlocals; } Func;
 
 static Func funcs[256];
 static int nfunc;
@@ -1446,15 +1515,30 @@ static int isLocalNameC(const char *n) {
 static void addLocalName(const char *n) {
   if (nLocalNames < 512) localNames[nLocalNames++] = strdup(n);
 }
+static int fslots[4096];
+static int fslotN;
+static int slotFor(const char *n) {
+  int ni = nameidx(n);
+  if (fslots[ni] < 0) {
+    if (fslotN >= 512) die("too many locals");
+    fslots[ni] = fslotN++;
+  }
+  return fslots[ni];
+}
+static void resetFuncLocals(void) {
+  nLocalNames = 0;
+  fslotN = 0;
+  memset(fslots, 0xff, sizeof(fslots));
+}
 static void emitLoadVar(Func *f, const char *n) {
-  if (isLocalNameC(n)) emit(f, OP_LOAD, nameidx(n));
+  if (isLocalNameC(n)) emit(f, OP_LOAD, slotFor(n));
   else if (isGlobalName(n)) emit(f, OP_LOADG, gIdxOf(n));
-  else emit(f, OP_LOAD, nameidx(n));
+  else emit(f, OP_LOAD, slotFor(n));
 }
 static void emitStoreVar(Func *f, const char *n) {
-  if (isLocalNameC(n)) emit(f, OP_STORE, nameidx(n));
+  if (isLocalNameC(n)) emit(f, OP_STORE, slotFor(n));
   else if (isGlobalName(n)) emit(f, OP_STOREG, gIdxOf(n));
-  else emit(f, OP_STORE, nameidx(n));
+  else emit(f, OP_STORE, slotFor(n));
 }
 
 static void genexpr(Func *f, Node *n) {
@@ -1475,7 +1559,7 @@ static void genexpr(Func *f, Node *n) {
       if (!strcmp(n->s, "&")) {
         if (n->a->k == N_VAR) {
           if (isGlobalName(n->a->s) && !isLocalNameC(n->a->s)) emit(f, OP_ADDRG, gIdxOf(n->a->s));
-          else emit(f, OP_ADDR, nameidx(n->a->s));
+          else emit(f, OP_ADDR, slotFor(n->a->s));
           return;
         }
         if (n->a->k == N_MEMBER) { genexpr(f, n->a->a); emit(f, OP_ADDRFIELD, nameidx(n->a->s)); return; }
@@ -1617,7 +1701,7 @@ static void gencode(Func *f, Node *n) {
     case N_BLOCK:
       for (int i = 0; i < n->nkids; i++) gencode(f, n->kids[i]);
       return;
-    case N_LET: genexpr(f, n->a); emit(f, OP_STORE, nameidx(n->s)); addLocalName(n->s); return;
+    case N_LET: genexpr(f, n->a); emit(f, OP_STORE, slotFor(n->s)); addLocalName(n->s); return;
     case N_EXPRSTMT: genexpr(f, n->a); return;
     case N_RET: genexpr(f, n->a); emit(f, OP_RET, 0); return;
     case N_IF: {
@@ -1673,7 +1757,7 @@ static void gencode(Func *f, Node *n) {
         genexpr(f, n->a->a); genexpr(f, n->a->b); genexpr(f, n->b);
         emit(f, OP_IDXSET, 0);
       } else {
-        int ta = nameidx("__ixarr"), ti = nameidx("__ixidx");
+        int ta = slotFor("__ixarr"), ti = slotFor("__ixidx");
         genexpr(f, n->a->a); emit(f, OP_STORE, ta);
         genexpr(f, n->a->b); emit(f, OP_STORE, ti);
         emit(f, OP_LOAD, ta); emit(f, OP_LOAD, ti); emit(f, OP_IDXGET, 0);
@@ -1684,7 +1768,7 @@ static void gencode(Func *f, Node *n) {
       return;
     }
     case N_FOR: {
-      int it = nameidx("__it");
+      int it = slotFor("__it");
       int svB = vmNBrk, svC = vmNCont;
       genexpr(f, n->a); emit(f, OP_ITSTART, 0); emit(f, OP_STORE, it);
       int start = f->n;
@@ -1692,11 +1776,11 @@ static void gencode(Func *f, Node *n) {
       int j;
       if (n->c) {
         emit(f, OP_ITNEXTIDX, 0); j = emitj(f, OP_JZ);
-        emit(f, OP_STORE, nameidx(n->c->s));
-        emit(f, OP_STORE, nameidx(n->s));
+        emit(f, OP_STORE, slotFor(n->c->s)); addLocalName(n->c->s);
+        emit(f, OP_STORE, slotFor(n->s)); addLocalName(n->s);
       } else {
         emit(f, OP_ITNEXT, 0); j = emitj(f, OP_JZ);
-        emit(f, OP_STORE, nameidx(n->s));
+        emit(f, OP_STORE, slotFor(n->s)); addLocalName(n->s);
       }
       gencode(f, n->b);
       for (int i = svC; i < vmNCont; i++) patch(f, vmContList[i], start);
@@ -1710,7 +1794,7 @@ static void gencode(Func *f, Node *n) {
     case N_MATCH: {
       char buf[32];
       snprintf(buf, sizeof(buf), "__match%d", matchCtr++);
-      int tmp = nameidx(buf);
+      int tmp = slotFor(buf);
       genexpr(f, n->a);
       emit(f, OP_STORE, tmp);
       int ends[512]; int nends = 0;
@@ -1732,7 +1816,7 @@ static void gencode(Func *f, Node *n) {
         if (arm->a) {
           emit(f, OP_LOAD, tmp);
           emit(f, OP_PAYLOAD, 0);
-          emit(f, OP_STORE, nameidx(arm->a->s));
+          emit(f, OP_STORE, slotFor(arm->a->s));
           addLocalName(arm->a->s);
         }
         gencode(f, arm->b);
@@ -1748,7 +1832,7 @@ static void gencode(Func *f, Node *n) {
         genexpr(f, n->a->a); genexpr(f, n->b);
         emit(f, OP_FIELDSET, nameidx(n->a->s));
       } else {
-        int ta = nameidx("__ixarr");
+        int ta = slotFor("__ixarr");
         genexpr(f, n->a->a); emit(f, OP_STORE, ta);
         emit(f, OP_LOAD, ta); emit(f, OP_FIELD, nameidx(n->a->s));
         genexpr(f, n->b); emit(f, assignOps3[n->n], 0);
@@ -1808,28 +1892,19 @@ static void runfunc(int idx, int argc, Value *args) {
   if (idx < 0 || idx >= nfunc) die("bad function index");
   Func *f = &funcs[idx];
   if (nf >= 128) die("call depth exceeded");
+  if (!stack) { stack = malloc(sizeof(Value) * 65536); if (!stack) die("out of memory"); }
   Frame *fr = &frames[nf++];
   fr->f = f; fr->ip = 0; fr->base = sp; sp += 512;
-  for (int i = 0; i < argc; i++) push(args[i]);
-  int locals[512]; int nlocals = 0;
   if (f->nparams > 512) die("too many parameters");
-  for (int i = 0; i < f->nparams && i < 64; i++) { locals[nlocals] = nameidx(f->params[i]); stack[fr->base + nlocals] = i < argc ? args[i] : mkint(0); nlocals++; }
+  int nb = f->nparams < 64 ? f->nparams : 64;
+  for (int i = 0; i < nb; i++) stack[fr->base + i] = i < argc ? args[i] : mkint(0);
+  for (int i = nb; i < f->nlocals; i++) stack[fr->base + i] = mkint(0);
   while (1) {
     Ins in = f->code[fr->ip++];
     switch (in.op) {
       case OP_PUSH: push(consts[in.a]); break;
-      case OP_LOAD: {
-        int found = 0;
-        for (int i = nlocals - 1; i >= 0; i--) if (locals[i] == in.a) { push(stack[fr->base + i]); found = 1; break; }
-        if (!found) push(mkint(0));
-        break;
-      }
-      case OP_STORE: {
-        int found = 0;
-        for (int i = 0; i < nlocals; i++) if (locals[i] == in.a) { stack[fr->base + i] = pop(); found = 1; break; }
-        if (!found) { if (nlocals >= 512) die("too many locals"); locals[nlocals++] = in.a; stack[fr->base + nlocals - 1] = pop(); }
-        break;
-      }
+      case OP_LOAD: push(stack[fr->base + in.a]); break;
+      case OP_STORE: stack[fr->base + in.a] = pop(); break;
       case OP_ADD: {
         Value y = pop(), x = pop();
         if (x.k == V_STR && y.k == V_STR) {
@@ -2065,13 +2140,7 @@ static void runfunc(int idx, int argc, Value *args) {
       }
       case OP_DEREF: { Value *p = (Value *)(uintptr_t)asint(pop()); push(*p); break; }
       case OP_DEREFSET: { Value v = pop(); Value *p = (Value *)(uintptr_t)asint(pop()); *p = v; push(mkint(0)); break; }
-      case OP_ADDR: {
-        int slot = -1;
-        for (int i = 0; i < nlocals; i++) if (locals[i] == in.a) slot = i;
-        if (slot < 0) die("address of unknown local");
-        push(mkint((long long)(intptr_t)&stack[fr->base + slot]));
-        break;
-      }
+      case OP_ADDR: push(mkint((long long)(intptr_t)&stack[fr->base + in.a])); break;
       case OP_ADDRG: push(mkint((long long)(intptr_t)&globalsArr[in.a])); break;
       case OP_ADDRFIELD: {
         Value base = pop();
@@ -2121,9 +2190,10 @@ int main(int argc, char **argv) {
     for (int j = 0; j < nfunc; j++) if (!strcmp(funcnames[j], f->s)) exists = j;
     if (exists >= 0) {
       if (!f->a) continue;
-      nLocalNames = 0;
-      for (int j = 0; j < f->nkids; j++) addLocalName(f->kids[j]->s);
+      resetFuncLocals();
+      for (int j = 0; j < f->nkids; j++) { addLocalName(f->kids[j]->s); slotFor(f->kids[j]->s); }
       gencode(&funcs[exists], f->a);
+      funcs[exists].nlocals = fslotN;
       emit(&funcs[exists], OP_PUSH, constidx(mkint(0)));
       emit(&funcs[exists], OP_RET, 0);
       continue;
@@ -2131,9 +2201,10 @@ int main(int argc, char **argv) {
     int idx = nfunc++;
     funcnames[idx] = strdup(f->s);
     for (int j = 0; j < f->nkids; j++) funcs[idx].params[funcs[idx].nparams++] = strdup(f->kids[j]->s);
-    nLocalNames = 0;
-    for (int j = 0; j < f->nkids; j++) addLocalName(f->kids[j]->s);
+    resetFuncLocals();
+    for (int j = 0; j < f->nkids; j++) { addLocalName(f->kids[j]->s); slotFor(f->kids[j]->s); }
     if (f->a) gencode(&funcs[idx], f->a);
+    funcs[idx].nlocals = fslotN;
     emit(&funcs[idx], OP_PUSH, constidx(mkint(0)));
     emit(&funcs[idx], OP_RET, 0);
   }
@@ -2141,7 +2212,7 @@ int main(int argc, char **argv) {
   if (nGNAMES > 0) {
     initidx = nfunc++;
     funcnames[initidx] = strdup("__init");
-    nLocalNames = 0;
+    resetFuncLocals();
     Func *inf = &funcs[initidx];
     for (int i = 0; i < prog->nkids; i++) {
       Node *st = prog->kids[i];
@@ -2149,6 +2220,7 @@ int main(int argc, char **argv) {
       genexpr(inf, st->a);
       emit(inf, OP_STOREG, gIdxOf(st->s));
     }
+    inf->nlocals = fslotN;
     emit(inf, OP_PUSH, constidx(mkint(0)));
     emit(inf, OP_RET, 0);
   }

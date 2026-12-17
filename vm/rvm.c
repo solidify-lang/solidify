@@ -48,6 +48,7 @@ typedef struct { char *name; int reg; int global; } RBind;
 static RBind rb[512];
 static int nrb;
 static int nextReg;
+static int matchCtrR, forCtrR;
 static int curFn;
 static int breakPatch[8192], nBreak, contPatch[8192], nCont;
 
@@ -58,9 +59,29 @@ static int rstridx(const char *s) {
   rstr[nrstr] = strdup(s);
   return nrstr++;
 }
+static int freeFlag[NREGS], freeList[NREGS], nfree;
+static int allocLog[8192], nAllocLog;
+static int regIsBound(int r) {
+  for (int i = 0; i < nrb; i++) if (!rb[i].global && rb[i].reg == r) return 1;
+  return 0;
+}
+static void sweepRegs(void) {
+  for (int i = 0; i < nAllocLog; i++) {
+    int r = allocLog[i];
+    if (r > 0 && r < NREGS && !freeFlag[r] && !regIsBound(r)) { freeFlag[r] = 1; freeList[nfree++] = r; }
+  }
+  nAllocLog = 0;
+}
 static int newreg(void) {
+  if (nfree > 0) {
+    int r = freeList[--nfree]; freeFlag[r] = 0;
+    if (nAllocLog < 8192) allocLog[nAllocLog++] = r;
+    return r;
+  }
   if (nextReg >= NREGS) rdie("register pressure: spill not implemented");
-  return nextReg++;
+  int r = nextReg++;
+  if (nAllocLog < 8192) allocLog[nAllocLog++] = r;
+  return r;
 }
 static int findbind(const char *name) {
   for (int i = nrb - 1; i >= 0; i--) if (!strcmp(rb[i].name, name)) return i;
@@ -481,7 +502,7 @@ static void rstmt(Node *n) {
   if (!n) return;
   switch (n->k) {
     case N_BLOCK:
-      for (int i = 0; i < n->nkids; i++) rstmt(n->kids[i]);
+      for (int i = 0; i < n->nkids; i++) { rstmt(n->kids[i]); sweepRegs(); }
       return;
     case N_LET: {
       int v = rexpr(n->a);
@@ -538,6 +559,7 @@ static void rstmt(Node *n) {
       else {
         int base = rexpr(n->a);
         int state = newreg(), idxR = newreg(), valR = newreg(), contR = newreg();
+        { char fb[24]; snprintf(fb, sizeof(fb), "__f%d", forCtrR++); bindreg(fb, state); }
         rem(R_ITSTARTA, base, state, 0, 0, 0);
         int astart = rf[curFn].n;
         rem(R_ITNEXTA, state, idxR, valR, contR, 0);
@@ -554,6 +576,7 @@ static void rstmt(Node *n) {
         return;
       }
       int state = newreg(), idx = newreg(), val = newreg(), cont = newreg();
+      { char fb[24]; snprintf(fb, sizeof(fb), "__f%d", forCtrR++); bindreg(fb, state); }
       rem(R_ITSTART, lo, hi, state, 0, 0);
       int start = rf[curFn].n;
       rem(R_ITNEXT, state, idx, val, cont, 0);
@@ -623,6 +646,7 @@ static void rstmt(Node *n) {
     }
     case N_MATCH: {
       int subj = rexpr(n->a);
+      { char mb[24]; snprintf(mb, sizeof(mb), "__m%d", matchCtrR++); bindreg(mb, subj); }
       int ends[512]; int nends = 0;
       for (int ai = 0; ai < n->nkids; ai++) {
         Node *arm = n->kids[ai];
@@ -695,6 +719,9 @@ static void compileFunc(Node *f) {
   rf[curFn].argc = f->nkids;
   nextReg = 1 + f->nkids;
   nrb = 0;
+  nfree = 0; nAllocLog = 0;
+  memset(freeFlag, 0, sizeof(freeFlag));
+  matchCtrR = 0; forCtrR = 0;
   for (int i = 0; i < f->nkids; i++) bindreg(f->kids[i]->s, i + 1);
   for (int gi = 0; gi < nGNamesR; gi++) { int bi = bindreg(gNamesR[gi], gi); rb[bi].global = 1; }
   rstmt(f->a);
