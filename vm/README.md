@@ -68,6 +68,20 @@ preserves value kinds across calls, including through its task pool),
 forward and mutually recursive functions, nested struct field writes
 (`o.inner.v += 2`), and external modules.
 
+## Native compiler (`solid.c`)
+
+`solid` is a cc-style native compiler sharing this front end: it lowers
+the AST straight to static AArch64 ELF machine code (no libc, raw
+syscalls) and runs on Android/Linux arm64. 58 tour/example programs
+produce byte-identical output to both VMs. The entry stub mmaps its own
+arena and stack, so binaries depend on nothing from the loader.
+Structs/classes/arrays and the x86-64 Mach-O/PE/ELF backends are next.
+
+```sh
+gcc -std=c11 -O2 -o solid vm/solid.c
+./solid examples/fizzbuzz.sld -o fizzbuzz && ./fizzbuzz
+```
+
 ## Static type checker
 
 Both engines now run a type checker (`checkProgram` in `vm.c`, shared
