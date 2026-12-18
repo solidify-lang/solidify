@@ -26,7 +26,7 @@ enum {
   R_CALLADJ, R_RETOP,
   R_PEEK8, R_POKE8, R_PEEK32, R_POKE32, R_PEEK64, R_POKE64,
   R_ALLOC, R_COPY, R_LEN, R_EXIT, R_WRITE,
-  R_ARRNEW, R_ARRPUSH, R_IDXGET, R_IDXSET, R_SLICE, R_ITSTARTA, R_ITNEXTA,
+  R_ARRNEW, R_ARRPUSH, R_ARREXTEND, R_IDXGET, R_IDXSET, R_SLICE, R_ITSTARTA, R_ITNEXTA,
   R_BANDI, R_BORI, R_BXORI, R_SHLI, R_SHRI,
   R_ITEND,
   R_RECNEW, R_RECPUSH, R_FIELD, R_FIELDSET, R_ENUM, R_TAGEQ, R_PAYLOAD, R_CALLM,
@@ -71,6 +71,9 @@ static void sweepRegs(void) {
     if (r > 0 && r < NREGS && !freeFlag[r] && !regIsBound(r)) { freeFlag[r] = 1; freeList[nfree++] = r; }
   }
   nAllocLog = 0;
+}
+static void freeReg(int r) {
+  if (r > 0 && r < NREGS && !freeFlag[r] && !regIsBound(r)) { freeFlag[r] = 1; freeList[nfree++] = r; }
 }
 static int newreg(void) {
   if (nfree > 0) {
@@ -368,6 +371,12 @@ static int rexpr(Node *n) {
       if (!strcmp(nm, "$peek64")) { int p = rexpr(n->kids[0]); int r = newreg(); rem(R_PEEK64, r, p, 0, 0, 0); return r; }
       if (!strcmp(nm, "$poke64")) { int p = rexpr(n->kids[0]); int v = rexpr(n->kids[1]); rem(R_POKE64, p, v, 0, 0, 0); int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero; }
       if (!strcmp(nm, "$alloc")) { int sz = rexpr(n->kids[0]); int r = newreg(); rem(R_ALLOC, r, sz, 0, 0, 0); return r; }
+      if (!strcmp(nm, "$push")) {
+        int arr = rexpr(n->kids[0]); int v = rexpr(n->kids[1]);
+        int out = newreg();
+        rem(R_ARREXTEND, out, arr, v, 0, 0);
+        return out;
+      }
       if (!strcmp(nm, "$copy")) { int d = rexpr(n->kids[0]); int src = rexpr(n->kids[1]); int cnt = rexpr(n->kids[2]); rem(R_COPY, d, src, cnt, 0, 0); int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero; }
       if (!strcmp(nm, "$len")) { int v = rexpr(n->kids[0]); int r = newreg(); rem(R_LEN, r, v, 0, 0, 0); return r; }
       if (!strcmp(nm, "$exit")) { int v = rexpr(n->kids[0]); rem(R_EXIT, v, 0, 0, 0, 0); int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero; }
@@ -388,9 +397,44 @@ static int rexpr(Node *n) {
           rem(R_ENUM, dst, argc2, 0, tg, (int64_t)pk);
           return dst;
         }
+        const char *owner = n->a->a->s;
+        int isType = findTypeIdx(owner) >= 0;
+        if (!isType) for (int gi = 0; gi < nTagReg; gi++) if (!strcmp(tagReg[gi].owner, owner)) { isType = 1; break; }
+        if (isType) {
+          char full[400];
+          snprintf(full, sizeof(full), "%s.%s", owner, n->s);
+          int fidx = -1;
+          for (int j = 0; j < nrf; j++) if (!strcmp(rf[j].name, full)) { fidx = j; break; }
+          if (fidx >= 0) {
+            int npar = 0, fnd = 0; Type **pars = NULL;
+            lookupFuncRet(full, &npar, &pars, &fnd);
+            int hasSelf = 0;
+            if (fnd && npar > 0 && pars && pars[0] &&
+                (pars[0]->kind == TY_PTR || pars[0]->kind == TY_RECORD)) {
+              const char *en = (pars[0]->kind == TY_PTR && pars[0]->elem) ? pars[0]->elem->name : pars[0]->name;
+              if (en[0] && !strcmp(en, owner)) hasSelf = 1;
+            }
+            if (!hasSelf) {
+              int argc2 = n->nkids;
+              if (argc2 > 12) rdie("too many arguments");
+              int temps2[12];
+              for (int i = 0; i < argc2; i++) temps2[i] = rexpr(n->kids[i]);
+              int dest = newreg();
+              uint32_t pkx = 0;
+              uint64_t pk2 = 0;
+              for (int i = 0; i < argc2; i++) {
+                if (i < 4) pkx |= ((uint32_t)(temps2[i] & 255)) << (8 * i);
+                else pk2 |= ((uint64_t)(temps2[i] & 255)) << (8 * (i - 4));
+              }
+              rem(R_CALL, fidx, argc2, dest, pkx, (int64_t)pk2);
+              return dest;
+            }
+            rdie("method call on a type name needs an instance receiver");
+          }
+        }
         int base = rexpr(n->a->a);
         int argc2 = n->nkids;
-        if (argc2 > 12) rdie("too many arguments");
+        if (argc2 > 11) rdie("method calls support at most 11 arguments (receiver shares the call encoding)");
         int temps2[12];
         for (int i = 0; i < argc2; i++) temps2[i] = rexpr(n->kids[i]);
         int dest = newreg();
@@ -452,7 +496,8 @@ static int rexpr(Node *n) {
         int saved = nextReg;
         int v = rexpr(n->kids[i]);
         rem(R_ARRPUSH, arr, v, 0, 0, 0);
-        if (v >= saved) nextReg = saved;
+        (void)v;
+        for (int r = saved; r < nextReg; r++) freeReg(r);
       }
       return arr;
     }
@@ -489,7 +534,8 @@ static int rexpr(Node *n) {
         if (found) v = rexpr(found->a);
         else { v = newreg(); rem(R_MOVI, v, 0, 0, 0, 0); }
         rem(R_RECPUSH, rec, v, 0, 0, 0);
-        if (v >= saved) nextReg = saved;
+        (void)v;
+        for (int r = saved; r < nextReg; r++) freeReg(r);
       }
       return rec;
     }
@@ -536,6 +582,16 @@ static void rstmt(Node *n) {
         rstmt(n->c);
         rpatch(jend, rf[curFn].n);
       } else rpatch(jz, rf[curFn].n);
+      return;
+    }
+    case N_LOOP: {
+      int start = rf[curFn].n;
+      int saveB = nBreak, saveC = nCont;
+      rstmt(n->b);
+      for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
+      rem(R_JMP, 0, 0, 0, (uint32_t)start, 0);
+      for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
+      nBreak = saveB; nCont = saveC;
       return;
     }
     case N_WHILE: {
@@ -714,8 +770,9 @@ static void rstmt(Node *n) {
 }
 
 static void compileFunc(Node *f) {
-  curFn = nrf++;
-  rf[curFn].name = strdup(f->s);
+  curFn = -1;
+  for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, f->s)) { curFn = i; break; }
+  if (curFn < 0) { curFn = nrf++; rf[curFn].name = strdup(f->s); }
   rf[curFn].argc = f->nkids;
   nextReg = 1 + f->nkids;
   nrb = 0;
@@ -736,6 +793,7 @@ typedef struct { int64_t regs[NREGS]; uint8_t type[NREGS]; } RFrame;
 static _Thread_local RFrame rframes[128];
 static _Thread_local int rnf;
 static _Thread_local int running;
+static _Thread_local uint8_t lastRetType;
 
 static int64_t rv(int r) { return rframes[rnf - 1].regs[r & 255]; }
 static void setrv(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 0; } }
@@ -743,6 +801,15 @@ static void setrvstr(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf
 static void setrvarr(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 2; } }
 static void setrvrec(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 3; } }
 static void setrvenum(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 4; } }
+static void setrvTyped(int r, int64_t v) {
+  switch (lastRetType) {
+    case 1: setrvstr(r, v); break;
+    case 2: setrvarr(r, v); break;
+    case 3: setrvrec(r, v); break;
+    case 4: setrvenum(r, v); break;
+    default: setrv(r, v); break;
+  }
+}
 static Value regValue(int r) {
   int t = rframes[rnf - 1].type[r & 255];
   int64_t v = rframes[rnf - 1].regs[r & 255];
@@ -836,6 +903,7 @@ typedef struct Task {
   int64_t args[4];
   uint8_t types[4];
   int64_t result;
+  uint8_t retType;
   _Atomic int done;
   pthread_t owner;
   struct Task *next;
@@ -868,8 +936,9 @@ static Task *taskPop(void) {
   }
   return NULL;
 }
-static void completeTask(Task *t, int64_t v) {
+static void completeTask(Task *t, int64_t v, uint8_t ty) {
   t->result = v;
+  t->retType = ty;
   atomic_store_explicit(&t->done, 1, memory_order_release);
   pthread_mutex_lock(&qMutex);
   pthread_cond_broadcast(&qDone);
@@ -881,7 +950,7 @@ static void *workerMain(void *arg) {
     Task *t = taskPop();
     if (t) {
       int64_t v = runRFunc(t->func, t->argc, t->args, t->types);
-      completeTask(t, v);
+      completeTask(t, v, lastRetType);
       continue;
     }
     pthread_mutex_lock(&qMutex);
@@ -893,7 +962,7 @@ static void *workerMain(void *arg) {
       continue;
     }
     int64_t v = runRFunc(t->func, t->argc, t->args, t->types);
-    completeTask(t, v);
+    completeTask(t, v, lastRetType);
   }
 }
 static Task *submitTask(int func, int argc, int64_t *args, uint8_t *types) {
@@ -913,13 +982,13 @@ static Task *submitTask(int func, int argc, int64_t *args, uint8_t *types) {
 static int64_t waitTask(Task *t) {
   long spin = 0;
   for (;;) {
-    if (atomic_load_explicit(&t->done, memory_order_acquire)) return t->result;
+    if (atomic_load_explicit(&t->done, memory_order_acquire)) { lastRetType = t->retType; return t->result; }
     if (spin < 400) { sched_yield(); spin++; continue; }
     Task *mine = taskPop();
     if (mine) {
       atomic_fetch_add(&nHelp, 1);
       int64_t v = runRFunc(mine->func, mine->argc, mine->args, mine->types);
-      completeTask(mine, v);
+      completeTask(mine, v, lastRetType);
       continue;
     }
     struct timespec ts;
@@ -1034,11 +1103,13 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
           Task *t = submitTask(in->a, in->b, args, atypes);
           result = waitTask(t);
         } else result = runRFunc(in->a, in->b, args, atypes);
-        setrv(in->c, result);
+        setrvTyped(in->c, result);
         break;
       }
       case R_RET: {
-        int64_t v = rv(in->a); rnf--; return v;
+        int64_t v = rv(in->a);
+        lastRetType = rframes[rnf - 1].type[in->a & 255];
+        rnf--; return v;
       }
       case R_HALT: rnf--; return 0;
       case R_PRINT: rprint(rv(in->a), 0, rframes[rnf - 1].type[in->a & 255]); break;
@@ -1095,10 +1166,22 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
           Task *t = submitTask(in->a, 1, cargs, atypes1);
           result = waitTask(t);
         } else result = runRFunc(in->a, 1, cargs, atypes1);
-        setrv(in->c, result);
+        setrvTyped(in->c, result);
         break;
       }
       case R_RETOP: {
+        if (in->c == R_ADD && rframes[rnf - 1].type[in->a & 255] == 1 &&
+            rframes[rnf - 1].type[in->b & 255] == 1) {
+          char *x = (char *)(uintptr_t)rv(in->a), *y = (char *)(uintptr_t)rv(in->b);
+          size_t lx = strlen(x), ly = strlen(y);
+          char *nb = malloc(lx + ly + 1);
+          if (!nb) rdie("out of memory");
+          memcpy(nb, x, lx); memcpy(nb + lx, y, ly + 1);
+          lastRetType = 1;
+          int64_t v = (int64_t)(intptr_t)nb;
+          rnf--; return v;
+        }
+        lastRetType = 0;
         int64_t v = binopval(in->c, rv(in->a), rv(in->b));
         rnf--; return v;
       }
@@ -1132,6 +1215,15 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
       }
       case R_ARRNEW: setrvarr(in->a, (int64_t)(intptr_t)arrNew(4)); break;
       case R_ARRPUSH: arrPush((VArray *)(uintptr_t)rv(in->a), regValue(in->b)); break;
+      case R_ARREXTEND: {
+        VArray *a = (VArray *)(uintptr_t)rv(in->b);
+        VArray *na = arrNew(a->cap > a->len ? a->cap : (a->cap ? a->cap * 2 : 4));
+        for (int64_t i = 0; i < a->len; i++) na->elems[i] = a->elems[i];
+        na->len = a->len + 1;
+        na->elems[a->len] = regValue(in->c);
+        setrvarr(in->a, (int64_t)(intptr_t)na);
+        break;
+      }
       case R_IDXGET: {
         int64_t idx = rv(in->c);
         int bt = rframes[rnf - 1].type[in->b & 255];
@@ -1293,7 +1385,7 @@ static int64_t runRFunc(int idx, int argc, int64_t *args, uint8_t *types) {
         for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, full)) idx = i;
         if (idx < 0) rdie("unknown method");
         int64_t result = runRFunc(idx, in->b + 1, margs, mtypes);
-        setrv(in->c, result);
+        setrvTyped(in->c, result);
         break;
       }
       case R_DEREF: {
@@ -1366,6 +1458,13 @@ int main(int argc, char **argv) {
     if (prog->kids[i]->k == N_STATIC) globalFor(prog->kids[i]->s);
   for (int i = 0; i < prog->nkids; i++) {
     Node *d = prog->kids[i];
+    if (d->k != N_FUNC) continue;
+    int found = 0;
+    for (int j = 0; j < nrf; j++) if (!strcmp(rf[j].name, d->s)) { found = 1; break; }
+    if (!found) { rf[nrf].name = strdup(d->s); rf[nrf].argc = d->nkids; nrf++; }
+  }
+  for (int i = 0; i < prog->nkids; i++) {
+    Node *d = prog->kids[i];
     if (d->k == N_FUNC) compileFunc(d);
   }
   int initIdx = -1;
@@ -1374,6 +1473,9 @@ int main(int argc, char **argv) {
     rf[curFn].name = strdup("__init");
     rf[curFn].argc = 0;
     nextReg = 1;
+    nfree = 0; nAllocLog = 0;
+    memset(freeFlag, 0, sizeof(freeFlag));
+    matchCtrR = 0; forCtrR = 0;
     nrb = 0;
     for (int gi = 0; gi < nGNamesR; gi++) { int bi = bindreg(gNamesR[gi], gi); rb[bi].global = 1; }
     for (int i = 0; i < prog->nkids; i++) {

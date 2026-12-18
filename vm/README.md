@@ -58,6 +58,16 @@ payloads and exhaustive `match`, pointer dereference and address-of
 initializer pass. See `examples/systems.sld` for a program that
 exercises all of them; both engines produce identical output.
 
+The full 100-program tour (`examples/tour/`) runs byte-identical on
+both engines: `not`/`and`/`or`, `~` complement, character (`'A'`,
+`'\n'`, `'\x41'`) and hexadecimal (`0x601`) literals, `loop` with
+`break`/`continue`, `$push` (returns a new one-element-longer array),
+type-name constructors and static class methods (`Pair.new(20, 22)`,
+`Math.triple(14)`), functions returning structs/enums (the register VM
+preserves value kinds across calls, including through its task pool),
+forward and mutually recursive functions, nested struct field writes
+(`o.inner.v += 2`), and external modules.
+
 ## Static type checker
 
 Both engines now run a type checker (`checkProgram` in `vm.c`, shared

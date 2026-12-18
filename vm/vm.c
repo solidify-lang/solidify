@@ -177,11 +177,50 @@ static void lex(void) {
       int len = j - i; if (len > 199) len = 199;
       t.k = TK_ID; memcpy(t.s, src + i, len); i = j;
     } else if (isdigit((unsigned char)c)) {
-      long long v = 0;
-      while (i < slen && (isdigit((unsigned char)src[i]) || src[i] == '_')) {
-        if (src[i] != '_') v = v * 10 + (src[i] - '0');
-        i++;
+      long long v = 0; int digits = 0;
+      if (c == '0' && i + 1 < slen && (src[i + 1] == 'x' || src[i + 1] == 'X')) {
+        i += 2;
+        while (i < slen && (isxdigit((unsigned char)src[i]) || src[i] == '_')) {
+          if (src[i] != '_') {
+            v = v * 16 + (isdigit((unsigned char)src[i]) ? src[i] - '0' : (tolower((unsigned char)src[i]) - 'a' + 10));
+            digits = 1;
+          }
+          i++;
+        }
+        if (!digits) die("malformed hex literal");
+      } else {
+        while (i < slen && (isdigit((unsigned char)src[i]) || src[i] == '_')) {
+          if (src[i] != '_') v = v * 10 + (src[i] - '0');
+          digits = 1;
+          i++;
+        }
       }
+      t.k = TK_NUM; t.n = v;
+    } else if (c == '\'') {
+      i++;
+      long long v = 0;
+      if (i < slen && src[i] == '\\') {
+        i++;
+        if (i >= slen) die("unterminated character literal");
+        char e = src[i++];
+        if (e == 'n') v = '\n';
+        else if (e == 't') v = '\t';
+        else if (e == 'r') v = '\r';
+        else if (e == '0') v = 0;
+        else if (e == 'x') {
+          int hd = 0;
+          while (i < slen && isxdigit((unsigned char)src[i])) {
+            v = v * 16 + (isdigit((unsigned char)src[i]) ? src[i] - '0' : (tolower((unsigned char)src[i]) - 'a' + 10));
+            hd = 1; i++;
+          }
+          if (!hd) die("malformed hex escape");
+        } else v = (unsigned char)e;
+      } else {
+        if (i >= slen) die("unterminated character literal");
+        v = (unsigned char)src[i++];
+      }
+      if (i >= slen || src[i] != '\'') die("unterminated character literal");
+      i++;
       t.k = TK_NUM; t.n = v;
     } else if (c == '"') {
       int j = i + 1, len = 0;
@@ -236,7 +275,7 @@ typedef enum { N_PROG, N_FUNC, N_BLOCK, N_LET, N_RET, N_IF, N_WHILE, N_FOR,
   N_EXPRSTMT, N_CALL, N_BIN, N_UN, N_NUM, N_STR, N_VAR, N_RANGE,
   N_ASSIGN, N_DO, N_BREAK, N_CONTINUE,
   N_ARRAYLIT, N_INDEX, N_MEMBER, N_ASSIGNIDX,
-  N_STRUCTLIT, N_MATCH, N_MATCHARM, N_STATIC, N_ASSIGNFIELD, N_ASSIGNPTR } NodeKind;
+  N_STRUCTLIT, N_MATCH, N_MATCHARM, N_STATIC, N_ASSIGNFIELD, N_ASSIGNPTR, N_LOOP } NodeKind;
 
 typedef enum {
   TY_NONE = 0, TY_INT, TY_FLOAT, TY_STR, TY_VOID,
@@ -288,6 +327,8 @@ static Node *primaryAtom(void) {
   if (eat("-")) { Node *p = newnode(N_UN); strcpy(p->s, "-"); p->a = primary(); return p; }
   if (eat("*")) { Node *p = newnode(N_UN); strcpy(p->s, "*"); p->a = primary(); return p; }
   if (eat("&")) { Node *p = newnode(N_UN); strcpy(p->s, "&"); p->a = primary(); return p; }
+  if (eat("not")) { Node *p = newnode(N_UN); strcpy(p->s, "not"); p->a = primary(); return p; }
+  if (eat("~")) { Node *p = newnode(N_UN); strcpy(p->s, "~"); p->a = primary(); return p; }
   if (eat("[")) {
     Node *p = newnode(N_ARRAYLIT);
     while (!at("]") && cur()->k != TK_EOF) {
@@ -513,6 +554,9 @@ static Node *block(void) {
       expect(";");
     } else if (eat("if")) {
       s = parseIfRest();
+    } else if (eat("loop")) {
+      s = newnode(N_LOOP);
+      s->b = block();
     } else if (eat("while")) {
       s = newnode(N_WHILE); s->a = expr();
       if (eat(":")) {
@@ -1103,7 +1147,15 @@ static Type *checkExpr(Node *n) {
         return typeNew(TY_NONE);
       }
       if (!strcmp(n->s, "&")) { Type *t = typeNew(TY_PTR); t->elem = v; return t; }
-      if (!tyIsDyn(v) && !tyIsNumeric(v) && strcmp(n->s, "not") && strcmp(n->s, "~"))
+      if (!strcmp(n->s, "~")) {
+        if (!tyIsDyn(v) && !tyIsInt(v)) typeErr2(n->a, "operand", v, "int");
+        return v ? v : typeNew(TY_INT);
+      }
+      if (!strcmp(n->s, "not")) {
+        if (!tyIsDyn(v) && !tyIsInt(v)) typeErr2(n->a, "operand", v, "int");
+        Type *bt = typeNew(TY_INT); memcpy(bt->name, "bool", 5); return bt;
+      }
+      if (!tyIsDyn(v) && !tyIsNumeric(v))
         typeErr2(n->a, "operand", v, "number");
       return v ? v : typeNew(TY_NONE);
     }
@@ -1238,6 +1290,10 @@ static void checkStmt(Node *n) {
       if (!tyIsDyn(c) && !tyIsInt(c) && !tyIsFloat(c)) typeErr2(n->a, "condition", c, "int");
       checkStmt(n->b);
       if (n->c) checkStmt(n->c);
+      return;
+    }
+    case N_LOOP: {
+      checkStmt(n->b);
       return;
     }
     case N_WHILE: {
@@ -1450,7 +1506,7 @@ enum {
   OP_ARRLIT, OP_IDXGET, OP_IDXSET, OP_SLICE, OP_DUP, OP_SWAP, OP_ROT3, OP_ITNEXTIDX, OP_ITEND,
   OP_RECLIT, OP_FIELD, OP_FIELDSET, OP_ENUM, OP_TAGEQ, OP_PAYLOAD, OP_CALLM,
   OP_DEREF, OP_DEREFSET, OP_ADDR, OP_ADDRG, OP_ADDRFIELD, OP_ADDRIDX,
-  OP_LOADG, OP_STOREG, OP_NOT
+  OP_LOADG, OP_STOREG, OP_NOT, OP_BNOT, OP_ARREXTEND
 };
 
 typedef struct { int op; int a; int b; } Ins;
@@ -1567,6 +1623,7 @@ static void genexpr(Func *f, Node *n) {
         die("address-of requires a variable, field, or index");
       }
       if (!strcmp(n->s, "not")) { genexpr(f, n->a); emit(f, OP_NOT, 0); return; }
+      if (!strcmp(n->s, "~")) { genexpr(f, n->a); emit(f, OP_BNOT, 0); return; }
       genexpr(f, n->a); emit(f, OP_NEG, 0); return;
     case N_BIN:
       if (!strcmp(n->s, "&&")) {
@@ -1655,6 +1712,7 @@ static void genexpr(Func *f, Node *n) {
       if (!strcmp(n->s, "$peek64")) { genexpr(f, n->kids[0]); emit(f, OP_PEEK64, 0); return; }
       if (!strcmp(n->s, "$poke64")) { genexpr(f, n->kids[0]); genexpr(f, n->kids[1]); emit(f, OP_POKE64, 0); return; }
       if (!strcmp(n->s, "$alloc")) { genexpr(f, n->kids[0]); emit(f, OP_ALLOC, 0); return; }
+      if (!strcmp(n->s, "$push")) { genexpr(f, n->kids[0]); genexpr(f, n->kids[1]); emit(f, OP_ARREXTEND, 0); return; }
       if (!strcmp(n->s, "$copy")) { genexpr(f, n->kids[0]); genexpr(f, n->kids[1]); genexpr(f, n->kids[2]); emit(f, OP_COPY, 0); return; }
       if (!strcmp(n->s, "$len")) { genexpr(f, n->kids[0]); emit(f, OP_LEN, 0); return; }
       if (!strcmp(n->s, "$exit")) { genexpr(f, n->kids[0]); emit(f, OP_EXIT, 0); return; }
@@ -1670,6 +1728,22 @@ static void genexpr(Func *f, Node *n) {
           for (int i = 0; i < n->nkids; i++) genexpr(f, n->kids[i]);
           emit2(f, OP_ENUM, tg, n->nkids);
           return;
+        }
+        const char *owner = n->a->a->s;
+        int isType = findTypeIdx(owner) >= 0;
+        if (!isType) for (int gi = 0; gi < nTagReg; gi++) if (!strcmp(tagReg[gi].owner, owner)) { isType = 1; break; }
+        if (isType) {
+          char full[400];
+          snprintf(full, sizeof(full), "%s.%s", owner, n->s);
+          int fidx = -1;
+          for (int j = 0; j < nfunc; j++) if (!strcmp(funcnames[j], full)) { fidx = j; break; }
+          if (fidx >= 0) {
+            if (funcs[fidx].nparams > 0 && !strcmp(funcs[fidx].params[0], "self"))
+              die("method call on a type name needs an instance receiver");
+            for (int i = 0; i < n->nkids; i++) genexpr(f, n->kids[i]);
+            emit2(f, OP_CALL, fidx, n->nkids);
+            return;
+          }
         }
         genexpr(f, n->a->a);
         for (int i = 0; i < n->nkids; i++) genexpr(f, n->kids[i]);
@@ -1720,6 +1794,16 @@ static void gencode(Func *f, Node *n) {
       if (n->c) gencode(f, n->c);
       emit(f, OP_JMP, start);
       patch(f, j, f->n);
+      for (int i = svB; i < vmNBrk; i++) patch(f, vmBrkList[i], f->n);
+      vmNBrk = svB; vmNCont = svC;
+      return;
+    }
+    case N_LOOP: {
+      int svB = vmNBrk, svC = vmNCont;
+      int start = f->n;
+      gencode(f, n->b);
+      for (int i = svC; i < vmNCont; i++) patch(f, vmContList[i], f->n);
+      emit(f, OP_JMP, start);
       for (int i = svB; i < vmNBrk; i++) patch(f, vmBrkList[i], f->n);
       vmNBrk = svB; vmNCont = svC;
       return;
@@ -1871,12 +1955,12 @@ static void push(Value v) { if (!stack) { stack = malloc(sizeof(Value) * 65536);
 static Value pop(void) { if (sp <= 0) die("stack underflow"); return stack[--sp]; }
 static long long asint(Value v) { return v.k == V_INT ? v.i : (long long)(intptr_t)v.s; }
 static unsigned char *vmMem;
-static size_t vmBump;
+static size_t vmBump, vmMemCap;
 static unsigned char *vmAlloc(long long n) {
-  if (!vmMem) { vmMem = malloc(1 << 24); if (!vmMem) die("out of memory"); }
+  if (!vmMem) { vmMemCap = (size_t)1 << 24; vmMem = malloc(vmMemCap); if (!vmMem) die("out of memory"); }
   if (n < 0) die("negative allocation size");
   size_t need = ((size_t)n + 15) & ~(size_t)15;
-  if (vmBump + need > sizeof(vmMem)) die("out of memory");
+  if (vmBump + need > vmMemCap) die("out of memory");
   unsigned char *p = vmMem + vmBump;
   vmBump += need;
   return p;
@@ -2169,6 +2253,18 @@ static void runfunc(int idx, int argc, Value *args) {
       case OP_LOADG: push(globalsArr[in.a]); break;
       case OP_STOREG: globalsArr[in.a] = pop(); break;
       case OP_NOT: push(mkint(asint(pop()) ? 0 : 1)); break;
+      case OP_BNOT: push(mkint(~asint(pop()))); break;
+      case OP_ARREXTEND: {
+        Value val = pop(); Value arr = pop();
+        if (arr.k != V_ARR) die("$push requires an array");
+        VArray *a = (VArray *)arr.s;
+        VArray *na = arrNew(a->cap > a->len ? a->cap : (a->cap ? a->cap * 2 : 4));
+        for (int i = 0; i < a->len; i++) na->elems[i] = a->elems[i];
+        na->len = a->len + 1;
+        na->elems[a->len] = val;
+        push(mkarrOf(na));
+        break;
+      }
       case OP_POP: pop(); break;
       default: die("bad opcode");
     }
@@ -2186,21 +2282,19 @@ int main(int argc, char **argv) {
   for (int i = 0; i < prog->nkids; i++) {
     Node *f = prog->kids[i];
     if (f->k != N_FUNC) continue;
-    int exists = -1;
-    for (int j = 0; j < nfunc; j++) if (!strcmp(funcnames[j], f->s)) exists = j;
-    if (exists >= 0) {
-      if (!f->a) continue;
-      resetFuncLocals();
-      for (int j = 0; j < f->nkids; j++) { addLocalName(f->kids[j]->s); slotFor(f->kids[j]->s); }
-      gencode(&funcs[exists], f->a);
-      funcs[exists].nlocals = fslotN;
-      emit(&funcs[exists], OP_PUSH, constidx(mkint(0)));
-      emit(&funcs[exists], OP_RET, 0);
-      continue;
-    }
+    int found = 0;
+    for (int j = 0; j < nfunc; j++) if (!strcmp(funcnames[j], f->s)) { found = 1; break; }
+    if (found) continue;
     int idx = nfunc++;
     funcnames[idx] = strdup(f->s);
-    for (int j = 0; j < f->nkids; j++) funcs[idx].params[funcs[idx].nparams++] = strdup(f->kids[j]->s);
+    for (int j = 0; j < f->nkids && funcs[idx].nparams < 64; j++)
+      funcs[idx].params[funcs[idx].nparams++] = strdup(f->kids[j]->s);
+  }
+  for (int i = 0; i < prog->nkids; i++) {
+    Node *f = prog->kids[i];
+    if (f->k != N_FUNC) continue;
+    int idx = -1;
+    for (int j = 0; j < nfunc; j++) if (!strcmp(funcnames[j], f->s)) { idx = j; break; }
     resetFuncLocals();
     for (int j = 0; j < f->nkids; j++) { addLocalName(f->kids[j]->s); slotFor(f->kids[j]->s); }
     if (f->a) gencode(&funcs[idx], f->a);
