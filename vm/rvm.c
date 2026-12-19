@@ -1000,17 +1000,18 @@ static int64_t waitTask(Task *t) {
     pthread_mutex_unlock(&qMutex);
   }
 }
-static int shouldSpawn(int64_t v) {
-  return poolOn && v >= parMin && v < 1000000000LL;
-}
-static void poolStart(void) {
+static long poolWant;
+static int poolState;
+static void poolConfigure(void) {
+  poolState = 1;
   const char *pm = getenv("RVM_PAR_MIN");
   if (pm) { long v = atol(pm); if (v >= 0) parMin = v; }
   const char *e = getenv("RVM_THREADS");
-  long want;
-  if (e) { want = atol(e); if (want <= 1) { poolOn = 0; return; } }
-  else {
-    want = 0;
+  long want = 0;
+  if (e) {
+    want = atol(e);
+    if (want <= 1) { poolState = 2; return; }
+  } else {
 #ifdef __linux__
     cpu_set_t set;
     if (sched_getaffinity(0, sizeof(set), &set) == 0) {
@@ -1020,18 +1021,31 @@ static void poolStart(void) {
 #endif
     if (want < 1) {
 #ifdef _SC_NPROCESSORS_ONLN
-      long c = sysconf(_SC_NPROCESSORS_ONLN); want = c - 1;
+      want = sysconf(_SC_NPROCESSORS_ONLN) - 1;
 #else
       want = 0;
 #endif
     }
   }
-  if (want < 1) { poolOn = 0; return; }
+  if (want < 1) { poolState = 2; return; }
   if (want > 8) want = 8;
+  poolWant = want;
+}
+static void poolSpawn(void) {
   poolOn = 1; nworkers = 0;
-  for (long i = 0; i < want; i++)
+  for (long i = 0; i < poolWant; i++)
     if (pthread_create(&workers[nworkers], NULL, workerMain, NULL) == 0) nworkers++;
   if (!nworkers) poolOn = 0;
+}
+static pthread_once_t poolOnce = PTHREAD_ONCE_INIT;
+static void poolInit(void) { if (poolState == 1) poolSpawn(); else poolOn = 0; }
+
+static int shouldSpawn(int64_t v) {
+  if (v >= parMin && v < 1000000000LL) {
+    pthread_once(&poolOnce, poolInit);
+    return poolOn;
+  }
+  return 0;
 }
 static void poolStop(void) {
   if (!poolOn) return;
@@ -1492,7 +1506,7 @@ int main(int argc, char **argv) {
   int mainIdx = -1;
   for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, "main")) mainIdx = i;
   if (mainIdx < 0) rdie("no main function");
-  poolStart();
+  poolConfigure();
   if (initIdx >= 0) runRFunc(initIdx, 0, NULL, NULL);
   runRFunc(mainIdx, 0, NULL, NULL);
   poolStop();

@@ -1954,11 +1954,22 @@ static Frame frames[128];
 static int nf;
 static Value *stack;
 static int sp;
+static int stackCap;
+static void stackGrow(int need) {
+  if (sp + need <= stackCap) return;
+  int nc = stackCap ? stackCap : 512;
+  while (nc < sp + need) nc *= 2;
+  if (nc > 65536) nc = 65536;
+  if (sp + need > nc) die("stack overflow");
+  Value *ns = realloc(stack, sizeof(Value) * (size_t)nc);
+  if (!ns) die("out of memory");
+  stack = ns; stackCap = nc;
+}
 static int itlo[256], ithi[256], itidx[256], nit;
 static Value *itArr[256];
 static unsigned char itUsed[256];
 
-static void push(Value v) { if (!stack) { stack = malloc(sizeof(Value) * 65536); if (!stack) die("out of memory"); } if (sp >= 65536) die("stack overflow"); stack[sp++] = v; }
+static void push(Value v) { stackGrow(1); stack[sp++] = v; }
 static Value pop(void) { if (sp <= 0) die("stack underflow"); return stack[--sp]; }
 static long long asint(Value v) { return v.k == V_INT ? v.i : (long long)(intptr_t)v.s; }
 static unsigned char *vmMem;
@@ -2105,7 +2116,7 @@ static void runfunc(int idx, int argc, Value *args) {
   if (idx < 0 || idx >= nfunc) die("bad function index");
   Func *f = &funcs[idx];
   if (nf >= 128) die("call depth exceeded");
-  if (!stack) { stack = malloc(sizeof(Value) * 65536); if (!stack) die("out of memory"); }
+  stackGrow(512);
   Frame *fr = &frames[nf++];
   fr->f = f; fr->ip = 0; fr->base = sp; sp += 512;
   if (f->nparams > 512) die("too many parameters");

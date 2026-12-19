@@ -82,6 +82,14 @@ arena and stack, so binaries depend on nothing from the loader.
 Static globals, enums/`match` and the x86-64 Mach-O/PE/ELF backends
 are next.
 
+Output binaries are extremely lightweight: hello-world compiles to a
+9 KB static ELF with no libc and raw syscalls. On Android the measured
+RSS (~2.8 MB under the Termux shell, ~1.0 MB clean) is entirely the
+platform's — Android routes every native executable through
+`linker64`, and the shell `LD_PRELOAD`s ~1.8 MB of its own machinery
+into every dynamic process. Interpreter-less ~100 KB-class binaries
+come with the x86-64 static backends on desktop.
+
 ```sh
 gcc -std=c11 -O2 -o solid vm/solid.c
 ./solid examples/fizzbuzz.sld -o fizzbuzz && ./fizzbuzz
@@ -124,11 +132,13 @@ compare-and-branch, loop-iterator steps, compound assigns, and constant
 stores — making tight `while`/`for` loops up to 2.5x faster and, on
 loop-centric code, faster than the register VM (5M-iteration
 accumulator: 4.76 s -> 1.93 s vs the register VM's 2.80 s; outputs
-byte-identical across the whole corpus). A hello-world run peaks at
-~3.3 MB RSS including libc; the VM binaries are 79 KB (stack) and
-120 KB (register), stripped. In the toolchain repository, `BENCH.md`
-and `make bench` carry current measurements and a small `membench`
-RSS/time harness.
+byte-identical across the whole corpus). The runtime is lazy: the value
+stack starts at 12 KB and doubles on demand (not 1.57 MB up front), and
+the register VM's worker pool spawns on the first parallel-eligible
+call (not at startup). A hello-world run peaks at ~3.3 MB RSS including
+libc; the VM binaries are 93 KB (stack) and 139 KB (register),
+stripped. In the toolchain repository, `BENCH.md` and `make bench`
+carry current measurements and a small `membench` RSS/time harness.
 
 Known limits: the register VM encodes operands in 8 bits, so a function
 cannot hold more than 255 simultaneously live registers (no spilling);
