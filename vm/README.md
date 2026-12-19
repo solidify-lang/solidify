@@ -72,10 +72,15 @@ forward and mutually recursive functions, nested struct field writes
 
 `solid` is a cc-style native compiler sharing this front end: it lowers
 the AST straight to static AArch64 ELF machine code (no libc, raw
-syscalls) and runs on Android/Linux arm64. 58 tour/example programs
-produce byte-identical output to both VMs. The entry stub mmaps its own
+syscalls) and runs on Android/Linux arm64. 111 tour/example programs
+match both VMs byte-for-byte on stdout and exit code: control flow,
+functions and recursion, strings, structs and classes (literals, fields,
+methods, `*T` pointer receivers), arrays (literals, bounds-checked
+indexing, `lo..hi` slices, for-each, `$push`), pointers (`&`/`*`),
+file I/O, `std/io`, `std/str`, `std/math`. The entry stub mmaps its own
 arena and stack, so binaries depend on nothing from the loader.
-Structs/classes/arrays and the x86-64 Mach-O/PE/ELF backends are next.
+Static globals, enums/`match` and the x86-64 Mach-O/PE/ELF backends
+are next.
 
 ```sh
 gcc -std=c11 -O2 -o solid vm/solid.c

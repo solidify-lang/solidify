@@ -59,7 +59,7 @@ static int rodataStr(const char *s, int len) {
 }
 static int rodataCstr(const char *s) { return rodataStr(s, (int)strlen(s)); }
 
-typedef struct { char *name; int nparams; int codeOff; } SCFunc;
+typedef struct { char *name; int nparams; int codeOff; Type *ret; char *pparams[8]; } SCFunc;
 static SCFunc scf[256]; static int nscf;
 static int gMainIdx = -1;
 static int findCFunc(const char *name) {
@@ -68,7 +68,7 @@ static int findCFunc(const char *name) {
 }
 
 static int curSlots;
-static char *bindNames[1024]; static int bindSlots[1024]; static int nbind;
+static char *bindNames[1024]; static int bindSlots[1024]; static Type *bindTypes[1024]; static int nbind;
 static int newSlot(void) {
   if (curSlots >= MAXSLOTS) die("function too complex for native backend (slot limit)");
   return curSlots++;
@@ -77,9 +77,112 @@ static int findBind(const char *n) {
   for (int i = nbind - 1; i >= 0; i--) if (!strcmp(bindNames[i], n)) return bindSlots[i];
   return -1;
 }
-static void bindSlot(const char *n, int slot) {
+static void bindSlotT(const char *n, int slot, Type *ty);
+static void bindSlot(const char *n, int slot) { bindSlotT(n, slot, NULL); }
+static void bindSlotT(const char *n, int slot, Type *ty) {
   if (nbind >= 1024) die("too many bindings");
-  bindNames[nbind] = (char *)n; bindSlots[nbind] = slot; nbind++;
+  bindNames[nbind] = (char *)n; bindSlots[nbind] = slot; bindTypes[nbind] = ty; nbind++;
+}
+static Type *findBindType(const char *n) {
+  for (int i = nbind - 1; i >= 0; i--) if (!strcmp(bindNames[i], n)) return bindTypes[i];
+  return NULL;
+}
+static Type *typeInt(void) { Type *t = typeNew(TY_INT); memcpy(t->name, "int", 4); return t; }
+static Type *typeStr(void) { Type *t = typeNew(TY_STR); memcpy(t->name, "str", 4); return t; }
+static Type *typeBool(void) { Type *t = typeNew(TY_INT); memcpy(t->name, "bool", 5); return t; }
+static int fieldIdxOf(const char *typeName, const char *field) {
+  int ti = findTypeIdx(typeName);
+  if (ti < 0) return -1;
+  for (int i = 0; i < typeReg[ti].nfields; i++)
+    if (!strcmp(typeReg[ti].fields[i], field)) return i;
+  return -1;
+}
+static Type *inferType(Node *n);
+static const char *methodOwner(Node *recv) {
+  Type *rt = inferType(recv);
+  if (rt && rt->kind == TY_PTR && rt->elem && (rt->elem->kind == TY_RECORD || rt->elem->kind == TY_ENUM)) rt = rt->elem;
+  if (rt && (rt->kind == TY_RECORD || rt->kind == TY_ENUM)) return rt->name;
+  if (recv->k == N_VAR) {
+    if (findTypeIdx(recv->s) >= 0) return recv->s;
+    for (int gi = 0; gi < nTagReg; gi++) if (!strcmp(tagReg[gi].owner, recv->s)) return recv->s;
+  }
+  return NULL;
+}
+static Type *inferType(Node *n);
+static Type *inferType(Node *n) {
+  if (!n) return NULL;
+  switch (n->k) {
+    case N_NUM: return typeInt();
+    case N_STR: return typeStr();
+    case N_STRUCTLIT: return findTypeIdx(n->s) >= 0 ? namedType(TY_RECORD, n->s) : NULL;
+    case N_VAR: {
+      if (!strcmp(n->s, "true") || !strcmp(n->s, "false")) return typeBool();
+      return findBindType(n->s);
+    }
+    case N_MEMBER: {
+      if (!strcmp(n->s, "len")) return typeInt();
+      Type *rt = inferType(n->a);
+      if (rt && rt->kind == TY_PTR && rt->elem && (rt->elem->kind == TY_RECORD || rt->elem->kind == TY_ENUM)) rt = rt->elem;
+      if (!rt || rt->kind != TY_RECORD) return NULL;
+      int ti = findTypeIdx(rt->name);
+      if (ti < 0) return NULL;
+      for (int i = 0; i < typeReg[ti].nfields; i++)
+        if (!strcmp(typeReg[ti].fields[i], n->s)) return typeReg[ti].fieldTypes[i];
+      return NULL;
+    }
+    case N_INDEX: {
+      Type *bt = inferType(n->a);
+      if (!bt) return NULL;
+      if (bt->kind == TY_ARRAY) return bt->elem;
+      if (bt->kind == TY_STR) return typeInt();
+      return NULL;
+    }
+    case N_ARRAYLIT: {
+      Type *t = typeNew(TY_ARRAY);
+      memcpy(t->name, "[]", 3);
+      t->elem = n->nkids > 0 ? inferType(n->kids[0]) : NULL;
+      return t;
+    }
+    case N_UN: {
+      Type *at = inferType(n->a);
+      if (!strcmp(n->s, "*")) {
+        if (at && at->kind == TY_PTR) return at->elem;
+        return NULL;
+      }
+      if (!strcmp(n->s, "&")) {
+        if (!at) return NULL;
+        Type *t = typeNew(TY_PTR);
+        memcpy(t->name, "*", 2);
+        t->elem = at;
+        return t;
+      }
+      return NULL;
+    }
+    case N_CALL: {
+      if (!strncmp(n->s, "$push", 5)) {
+        Type *at = inferType(n->kids[0]);
+        if (at && at->kind == TY_ARRAY) {
+          if (at->elem) return at;
+          Type *t = typeNew(TY_ARRAY);
+          memcpy(t->name, "[]", 3);
+          t->elem = inferType(n->kids[1]);
+          return t;
+        }
+        return NULL;
+      }
+      if (n->a && n->a->k == N_MEMBER && n->a->a) {
+        const char *owner = methodOwner(n->a->a);
+        if (!owner) return NULL;
+        char full[400];
+        snprintf(full, sizeof(full), "%s.%s", owner, n->s);
+        int idx = findCFunc(full);
+        return idx >= 0 ? scf[idx].ret : NULL;
+      }
+      int idx = findCFunc(n->s);
+      return idx >= 0 ? scf[idx].ret : NULL;
+    }
+    default: return NULL;
+  }
 }
 
 static int brkList[4096], nBrk;
@@ -423,6 +526,97 @@ static void emitEntry(void) {
   } else die("x64 backend pending");
 }
 
+static void a_ldrb_reg(int rt, int rn, int rm) { e32(0x38606800u | ((unsigned)rm << 16) | ((unsigned)rn << 5) | (unsigned)rt); }
+static void a_strb_reg(int rt, int rn, int rm) { e32(0x38006800u | ((unsigned)rm << 16) | ((unsigned)rn << 5) | (unsigned)rt); }
+static void a_mov_sp_acc(void) { e32(0x910003E0u); }
+static void emitAlloc(int sizeSlot, int dst) {
+  EM_loadAcc(sizeSlot);
+  EM_dataAddr(9, (int)gDynSize);
+  a_ldr(10, 9, 8);
+  a_ldr(11, 9, 16);
+  a_mov_imm(13, 15);
+  a_add_reg(14, 10, 13);
+  a_movn(13, 15);
+  a_and_reg(14, 14, 13);
+  a_add_reg(13, 14, 0);
+  a_cmp_reg(13, 11);
+  int joom = a_bcondAt(8);
+  a_str(13, 9, 8);
+  a_mov_reg(0, 14);
+  int jok = a_jmpAt();
+  int msgOff = rodataCstr("solid: out of memory\n");
+  int oomAt = txtN;
+  EM_addrOf(msgOff);
+  EM_errToStub();
+  int storeAt = txtN;
+  EM_storeAcc(dst);
+  a_patchBcond(joom, 8, oomAt);
+  a_patchB(jok, storeAt);
+}
+static void emitBinOpR(char op) {
+  if (op == '/') EM_div(0);
+  else if (op == '%') EM_div(1);
+  else if (op == '&' || op == '|' || op == '^') EM_bitwise(op);
+  else EM_binArith(op);
+}
+static void emitCompound(char op, int aSlot, int bSlot, int dst) {
+  EM_loadAcc(aSlot);
+  EM_loadOp1(bSlot);
+  emitBinOpR(op);
+  EM_storeAcc(dst);
+}
+static void emitDieMsg(const char *msg) {
+  int msgOff = rodataCstr(msg);
+  EM_addrOf(msgOff);
+  EM_errToStub();
+}
+static void emitBoundsCheck(int baseSlot, int idxSlot, int isArray) {
+  EM_loadAcc(baseSlot);
+  if (isArray) a_ldr(10, 0, 0);
+  else { EM_strlenAcc(); a_mov_reg(10, 0); }
+  EM_loadAcc(idxSlot);
+  a_cmp_reg(0, 10);
+  int jbad = a_bcondAt(2);
+  int jskip = a_jmpAt();
+  int badAt = txtN;
+  emitDieMsg("solid: index out of range\n");
+  a_patchBcond(jbad, 2, badAt);
+  a_patchB(jskip, txtN);
+}
+static void emitCopyWords(void) {
+  int l1 = txtN;
+  int jz = a_cbzAt(2, 1);
+  a_ldr(3, 1, 0);
+  a_str(3, 0, 0);
+  a_add_imm(0, 0, 8);
+  a_add_imm(1, 1, 8);
+  a_sub_imm(2, 2, 1);
+  int jb = a_jmpAt();
+  int end = txtN;
+  a_patchCbz(jz, 2, end);
+  a_patchB(jb, l1);
+}
+static void emitCopyBytes(void) {
+  int l1 = txtN;
+  int jz = a_cbzAt(2, 1);
+  a_ldrb(3, 1);
+  a_strb(3, 0);
+  a_add_imm(0, 0, 1);
+  a_add_imm(1, 1, 1);
+  a_sub_imm(2, 2, 1);
+  int jb = a_jmpAt();
+  int end = txtN;
+  a_patchCbz(jz, 2, end);
+  a_patchB(jb, l1);
+}
+static void emitIdxScale(int idxReg) {
+  a_mov_imm(3, 3);
+  a_lslv(idxReg, idxReg, 3);
+}
+static void EM_loadToReg(int reg, int slot) {
+  if (gIsAarch) a_ldr(reg, 31, slotOff(slot));
+  else die("x64 backend pending");
+}
 static void genExpr(Node *n, int dst);
 static void genStmt(Node *n);
 
@@ -466,28 +660,67 @@ static void genIntrinsic(Node *n, int dst) {
   if (!strcmp(nm, "$alloc")) {
     int s0 = newSlot();
     genExpr(n->kids[0], s0);
-    EM_loadAcc(s0);
-    EM_dataAddr(9, (int)gDynSize);
-    a_ldr(10, 9, 8);
-    a_ldr(11, 9, 16);
-    a_mov_imm(13, 15);
-    a_add_reg(14, 10, 13);
-    a_movn(13, 15);
-    a_and_reg(14, 14, 13);
-    a_add_reg(13, 14, 0);
-    a_cmp_reg(13, 11);
-    int joom = a_bcondAt(8);
-    a_str(13, 9, 8);
-    a_mov_reg(0, 14);
-    int jok = a_jmpAt();
-    int msgOff = rodataCstr("solid: out of memory\n");
-    int oomAt = txtN;
-    EM_addrOf(msgOff);
-    EM_errToStub();
-    int storeAt = txtN;
+    emitAlloc(s0, dst);
+    return;
+  }
+  if (!strcmp(nm, "$push")) {
+    int s0 = newSlot(), s1 = newSlot();
+    genExpr(n->kids[0], s0);
+    genExpr(n->kids[1], s1);
+    int lenS = newSlot(), capS = newSlot(), ncS = newSlot();
+    EM_loadAcc(s0); a_ldr(0, 0, 0); EM_storeAcc(lenS);
+    EM_loadAcc(s0); a_ldr(0, 0, 8); EM_storeAcc(capS);
+    EM_loadAcc(capS);
+    EM_loadOp1(lenS);
+    a_cmp_reg(0, 1);
+    int jA = a_bcondAt(8);
+    EM_loadAcc(capS);
+    a_add_reg(2, 0, 0);
+    EM_loadAcc(capS);
+    a_cmp_imm(0, 0);
+    int jB = a_bcondAt(0);
+    a_mov_reg(0, 2);
+    int jC = a_jmpAt();
+    int at4 = txtN;
+    a_mov_imm(0, 4);
+    int jD = a_jmpAt();
+    EM_loadAcc(capS);
+    int join = txtN;
+    a_patchB(jD, join);
+    a_patchBcond(jA, 8, join);
+    a_patchBcond(jB, 0, at4);
+    a_patchB(jC, join);
+    EM_storeAcc(ncS);
+    int szS = newSlot();
+    EM_loadAcc(ncS);
+    a_mov_imm(3, 3);
+    a_lslv(0, 0, 3);
+    a_add_imm(0, 0, 16);
+    EM_storeAcc(szS);
+    int np = newSlot();
+    emitAlloc(szS, np);
+    EM_loadAcc(np);
+    a_add_imm(0, 0, 16);
+    EM_loadToReg(1, s0);
+    a_add_imm(1, 1, 16);
+    EM_loadToReg(2, lenS);
+    emitCopyWords();
+    EM_loadToReg(1, lenS);
+    a_add_imm(1, 1, 1);
+    EM_loadToReg(0, np);
+    a_str(1, 0, 0);
+    EM_loadToReg(1, ncS);
+    EM_loadToReg(0, np);
+    a_str(1, 0, 8);
+    EM_loadToReg(1, lenS);
+    emitIdxScale(1);
+    EM_loadToReg(0, np);
+    a_add_imm(0, 0, 16);
+    a_add_reg(0, 0, 1);
+    EM_loadToReg(2, s1);
+    a_str(2, 0, 0);
+    EM_loadAcc(np);
     EM_storeAcc(dst);
-    a_patchBcond(joom, 8, oomAt);
-    a_patchB(jok, storeAt);
     return;
   }
   if (!strcmp(nm, "$len")) {
@@ -618,12 +851,53 @@ static void genExpr(Node *n, int dst) {
       return;
     }
     case N_UN: {
+      if (!strcmp(n->s, "&")) {
+        if (n->a->k == N_VAR) {
+          int slot = findBind(n->a->s);
+          if (slot < 0) die("solid: undefined variable");
+          a_mov_sp_acc();
+          a_add_imm(0, 0, SLOT_FRAME - 8 * (slot + 1));
+          EM_storeAcc(dst);
+          return;
+        }
+        if (n->a->k == N_MEMBER) {
+          Type *rt = inferType(n->a->a);
+          if (rt && rt->kind == TY_PTR && rt->elem && rt->elem->kind == TY_RECORD) rt = rt->elem;
+          if (!rt || rt->kind != TY_RECORD) die("solid: &field requires a record");
+          int fi = fieldIdxOf(rt->name, n->a->s);
+          if (fi < 0) die("solid: unknown field");
+          int s = newSlot();
+          genExpr(n->a->a, s);
+          EM_loadAcc(s);
+          a_add_imm(0, 0, 16 + 8 * fi);
+          EM_storeAcc(dst);
+          return;
+        }
+        if (n->a->k == N_INDEX) {
+          Type *bt = inferType(n->a->a);
+          if (!bt || (bt->kind != TY_ARRAY && bt->kind != TY_STR)) die("solid: &index requires an array or string");
+          int s = newSlot(), si = newSlot();
+          genExpr(n->a->a, s);
+          genExpr(n->a->b, si);
+          emitBoundsCheck(s, si, bt->kind == TY_ARRAY);
+          EM_loadAcc(s);
+          EM_loadToReg(1, si);
+          emitIdxScale(1);
+          a_add_reg(0, 0, 1);
+          if (bt->kind == TY_ARRAY) a_add_imm(0, 0, 16);
+          EM_storeAcc(dst);
+          return;
+        }
+        die("solid: address-of requires a variable, field, or index");
+        return;
+      }
       int s = newSlot();
       genExpr(n->a, s);
       EM_loadAcc(s);
       if (!strcmp(n->s, "-")) EM_neg();
       else if (!strcmp(n->s, "not")) EM_lognot();
       else if (!strcmp(n->s, "~")) EM_bnot();
+      else if (!strcmp(n->s, "*")) a_ldr(0, 0, 0);
       else die("solid: unary operator not supported natively");
       EM_storeAcc(dst);
       return;
@@ -683,12 +957,32 @@ static void genExpr(Node *n, int dst) {
       return;
     }
     case N_MEMBER: {
-      if (!strcmp(n->s, "len") && n->a && n->a->k == N_STR) {
-        EM_movAccImm((long long)strlen(n->a->s));
-        EM_storeAcc(dst);
-        return;
-      }
       if (!strcmp(n->s, "len")) {
+        if (n->a && n->a->k == N_STR) {
+          EM_movAccImm((long long)strlen(n->a->s));
+          EM_storeAcc(dst);
+          return;
+        }
+        if (n->a && n->a->k == N_ARRAYLIT) {
+          EM_movAccImm(n->a->nkids);
+          EM_storeAcc(dst);
+          return;
+        }
+        Type *bt = inferType(n->a);
+        if (bt && bt->kind == TY_ARRAY) {
+          int s = newSlot();
+          genExpr(n->a, s);
+          EM_loadAcc(s);
+          a_ldr(0, 0, 0);
+          EM_storeAcc(dst);
+          return;
+        }
+        if (bt && bt->kind == TY_RECORD) {
+          int ti = findTypeIdx(bt->name);
+          EM_movAccImm(ti >= 0 ? typeReg[ti].nfields : 0);
+          EM_storeAcc(dst);
+          return;
+        }
         int s = newSlot();
         genExpr(n->a, s);
         EM_loadAcc(s);
@@ -696,13 +990,222 @@ static void genExpr(Node *n, int dst) {
         EM_storeAcc(dst);
         return;
       }
-      die("solid: member access not supported natively yet");
+      Type *rt = inferType(n->a);
+      if (rt && rt->kind == TY_PTR && rt->elem && rt->elem->kind == TY_RECORD) rt = rt->elem;
+      if (!rt || rt->kind != TY_RECORD) die("solid: field access requires a record");
+      int fi = fieldIdxOf(rt->name, n->s);
+      if (fi < 0) die("solid: unknown field");
+      int s = newSlot();
+      genExpr(n->a, s);
+      EM_loadAcc(s);
+      a_ldr(0, 0, 16 + 8 * fi);
+      EM_storeAcc(dst);
+      return;
+    }
+    case N_STRUCTLIT: {
+      int ti = findTypeIdx(n->s);
+      if (ti < 0) die("solid: unknown type");
+      int nf = typeReg[ti].nfields;
+      if (nf > 64) die("too many fields");
+      int szS = newSlot();
+      EM_movAccImm(16 + 8 * nf);
+      EM_storeAcc(szS);
+      int p = newSlot();
+      emitAlloc(szS, p);
+      EM_loadAcc(p); a_mov_imm(1, nf); a_str(1, 0, 0);
+      EM_loadAcc(p); a_mov_imm(1, nf); a_str(1, 0, 8);
+      for (int fi = 0; fi < nf; fi++) {
+        Node *found = NULL;
+        for (int k = 0; k < n->nkids; k++) if (!strcmp(n->kids[k]->s, typeReg[ti].fields[fi])) found = n->kids[k];
+        int vs = newSlot();
+        if (found) genExpr(found->a, vs);
+        else { EM_movAccImm(0); EM_storeAcc(vs); }
+        EM_loadAcc(p);
+        EM_loadOp1(vs);
+        a_str(1, 0, 16 + 8 * fi);
+      }
+      EM_loadAcc(p);
+      EM_storeAcc(dst);
+      return;
+    }
+    case N_ARRAYLIT: {
+      int nk = n->nkids;
+      if (16 + 8 * nk > 32760) die("array literal too large");
+      int szS = newSlot();
+      EM_movAccImm(16 + 8 * (nk > 0 ? nk : 1));
+      EM_storeAcc(szS);
+      int p = newSlot();
+      emitAlloc(szS, p);
+      EM_loadAcc(p); a_mov_imm(1, nk); a_str(1, 0, 0);
+      EM_loadAcc(p); a_mov_imm(1, nk > 0 ? nk : 1); a_str(1, 0, 8);
+      for (int i = 0; i < nk; i++) {
+        int vs = newSlot();
+        genExpr(n->kids[i], vs);
+        EM_loadAcc(p);
+        EM_loadOp1(vs);
+        a_add_imm(0, 0, 16 + 8 * i);
+        a_str(1, 0, 0);
+      }
+      EM_loadAcc(p);
+      EM_storeAcc(dst);
+      return;
+    }
+    case N_INDEX: {
+      Type *bt = inferType(n->a);
+      if (!bt || (bt->kind != TY_ARRAY && bt->kind != TY_STR)) die("solid: indexing requires an array or string");
+      if (n->b && n->b->k == N_BIN && !strcmp(n->b->s, "..")) {
+        int bs = newSlot(), lo = newSlot(), hi = newSlot();
+        genExpr(n->a, bs);
+        genExpr(n->b->a, lo);
+        genExpr(n->b->b, hi);
+        EM_loadAcc(lo);
+        EM_cmpAccImm(0);
+        int j1 = a_bcondAt(11);
+        int s1 = a_jmpAt();
+        int bad1 = txtN;
+        emitDieMsg("solid: slice out of range\n");
+        a_patchBcond(j1, 11, bad1);
+        a_patchB(s1, txtN);
+        int lenS = newSlot();
+        EM_loadAcc(bs);
+        if (bt->kind == TY_ARRAY) { a_ldr(0, 0, 0); EM_storeAcc(lenS); }
+        else { EM_strlenAcc(); EM_storeAcc(lenS); }
+        EM_loadAcc(hi);
+        EM_loadAcc(lenS);
+        a_cmp_reg(0, 1);
+        int j2 = a_bcondAt(12);
+        int s2 = a_jmpAt();
+        int bad2 = txtN;
+        emitDieMsg("solid: slice out of range\n");
+        a_patchBcond(j2, 12, bad2);
+        a_patchB(s2, txtN);
+        EM_loadAcc(hi);
+        EM_loadOp1(lo);
+        a_cmp_reg(0, 1);
+        int j3 = a_bcondAt(11);
+        int s3 = a_jmpAt();
+        int bad3 = txtN;
+        emitDieMsg("solid: slice out of range\n");
+        a_patchBcond(j3, 11, bad3);
+        a_patchB(s3, txtN);
+        int cnt = newSlot();
+        EM_loadAcc(hi);
+        EM_loadOp1(lo);
+        a_sub_reg(0, 0, 1);
+        EM_storeAcc(cnt);
+        int capS = newSlot();
+        EM_loadAcc(cnt);
+        a_cmp_imm(0, 0);
+        int jz = a_bcondAt(0);
+        EM_loadAcc(cnt);
+        int jC = a_jmpAt();
+        int at1 = txtN;
+        a_mov_imm(0, 1);
+        int join = txtN;
+        a_patchBcond(jz, 0, at1);
+        a_patchB(jC, join);
+        EM_storeAcc(capS);
+        int szS = newSlot();
+        if (bt->kind == TY_ARRAY) {
+          EM_loadAcc(capS);
+          a_mov_imm(3, 3);
+          a_lslv(0, 0, 3);
+          a_add_imm(0, 0, 16);
+        } else {
+          EM_loadAcc(cnt);
+          a_add_imm(0, 0, 1);
+        }
+        EM_storeAcc(szS);
+        int np = newSlot();
+        emitAlloc(szS, np);
+        if (bt->kind == TY_ARRAY) {
+          EM_loadToReg(0, np);
+          a_add_imm(0, 0, 16);
+          EM_loadToReg(1, bs);
+          a_add_imm(1, 1, 16);
+          EM_loadToReg(4, lo);
+          emitIdxScale(4);
+          a_add_reg(1, 1, 4);
+          EM_loadToReg(2, cnt);
+          emitCopyWords();
+          EM_loadToReg(1, cnt);
+          EM_loadToReg(0, np);
+          a_str(1, 0, 0);
+          EM_loadToReg(1, capS);
+          EM_loadToReg(0, np);
+          a_str(1, 0, 8);
+        } else {
+          EM_loadToReg(1, bs);
+          EM_loadToReg(4, lo);
+          a_add_reg(1, 1, 4);
+          EM_loadToReg(0, np);
+          EM_loadToReg(2, cnt);
+          emitCopyBytes();
+          EM_loadToReg(0, np);
+          EM_loadToReg(1, cnt);
+          a_add_reg(0, 0, 1);
+          a_mov_imm(2, 0);
+          a_strb(2, 0);
+        }
+        EM_loadAcc(np);
+        EM_storeAcc(dst);
+        return;
+      }
+      int bs = newSlot(), is = newSlot();
+      genExpr(n->a, bs);
+      genExpr(n->b, is);
+      emitBoundsCheck(bs, is, bt->kind == TY_ARRAY);
+      if (bt->kind == TY_ARRAY) {
+        EM_loadAcc(bs);
+        EM_loadToReg(1, is);
+        emitIdxScale(1);
+        a_add_imm(0, 0, 16);
+        a_add_reg(0, 0, 1);
+        a_ldr(0, 0, 0);
+        EM_storeAcc(dst);
+      } else {
+        EM_loadAcc(bs);
+        EM_loadToReg(1, is);
+        a_ldrb_reg(0, 0, 1);
+        EM_storeAcc(dst);
+      }
       return;
     }
     case N_CALL: {
       if (n->s[0] == '$') { genIntrinsic(n, dst); return; }
+      if (n->a && n->a->k == N_MEMBER && n->a->a) {
+        Node *recv = n->a->a;
+        const char *mname = n->a->s;
+        const char *owner = methodOwner(recv);
+        int isTypeName = recv->k == N_VAR && owner && owner == recv->s;
+        if (owner) {
+          int tg = findTagInType(owner, mname);
+          if (tg >= 0) die("solid: enums not supported natively yet");
+          char full[400];
+          snprintf(full, sizeof(full), "%s.%s", owner, mname);
+          int fidx = findCFunc(full);
+          if (fidx < 0) die("solid: unknown method");
+          SCFunc *fn = &scf[fidx];
+          int hasSelf = fn->nparams > 0 && fn->pparams[0] && !strcmp(fn->pparams[0], "self");
+          if (hasSelf && isTypeName) die("solid: method call on a type name needs an instance receiver");
+          if (fn->nparams > 8) die("solid: too many parameters for native backend");
+          if (hasSelf ? (fn->nparams != n->nkids + 1) : (fn->nparams != n->nkids)) die("solid: call arity mismatch");
+          int aslots[9];
+          int off = hasSelf ? 1 : 0;
+          if (hasSelf) { aslots[0] = newSlot(); genExpr(recv, aslots[0]); }
+          for (int i = 0; i < n->nkids; i++) { aslots[off + i] = newSlot(); genExpr(n->kids[i], aslots[off + i]); }
+          for (int i = 0; i < fn->nparams; i++) EM_storeArgReg(i, aslots[i]);
+          EM_callAt(fidx);
+          EM_storeAcc(dst);
+          return;
+        }
+                die("solid: method call needs a known receiver type");
+      }
       int idx = findCFunc(n->s);
-      if (idx < 0) die("solid: unknown function");
+      if (idx < 0) {
+        if (findTagIdx(n->s) >= 0) die("solid: enums not supported natively yet");
+        die("solid: unknown function");
+      }
       SCFunc *fn = &scf[idx];
       if (fn->nparams > 8) die("solid: too many parameters for native backend");
       if (fn->nparams != n->nkids) die("solid: call arity mismatch");
@@ -724,10 +1227,16 @@ static void genStmt(Node *n) {
     case N_BLOCK:
       for (int i = 0; i < n->nkids; i++) genStmt(n->kids[i]);
       return;
+    case N_STATIC:
+      die("solid: static globals not supported natively yet");
+      return;
+    case N_MATCH:
+      die("solid: enums not supported natively yet");
+      return;
     case N_LET: {
       int s = newSlot();
       genExpr(n->a, s);
-      bindSlot(n->s, s);
+      bindSlotT(n->s, s, inferType(n->a));
       return;
     }
     case N_RET: {
@@ -791,7 +1300,46 @@ static void genStmt(Node *n) {
       return;
     }
     case N_FOR: {
-      if (!n->a || n->a->k != N_RANGE) die("solid: only range for-loops supported natively yet");
+      if (!n->a || n->a->k != N_RANGE) {
+        Type *f_bt = inferType(n->a);
+        if (!f_bt || f_bt->kind != TY_ARRAY) die("solid: only range/array for-loops supported natively");
+        Type *f_elem = f_bt->elem;
+        int saveB = nBrk, saveC = nCont;
+        int bs = newSlot();
+        genExpr(n->a, bs);
+        int lenS = newSlot();
+        EM_loadAcc(bs);
+        a_ldr(0, 0, 0);
+        EM_storeAcc(lenS);
+        int is = newSlot(), vs = newSlot();
+        EM_movAccImm(0);
+        EM_storeAcc(is);
+        int start = txtN;
+        EM_loadAcc(is);
+        EM_loadOp1(lenS);
+        a_cmp_reg(0, 1);
+        int jend = EM_jcc(CC_GE);
+        if (n->c) bindSlotT(n->s, is, typeInt());
+        EM_loadAcc(bs);
+        EM_loadToReg(1, is);
+        emitIdxScale(1);
+        a_add_imm(0, 0, 16);
+        a_add_reg(0, 0, 1);
+        a_ldr(0, 0, 0);
+        EM_storeAcc(vs);
+        if (n->c) bindSlotT(n->c->s, vs, f_elem);
+        else bindSlotT(n->s, vs, f_elem);
+        genStmt(n->b);
+        for (int i = saveC; i < nCont; i++) EM_patchJmp(contList[i], txtN);
+        EM_loadAcc(is);
+        a_add_imm(0, 0, 1);
+        EM_storeAcc(is);
+        EM_patchJmp(EM_jmp(), start);
+        EM_patchJcc(jend, CC_GE, txtN);
+        for (int i = saveB; i < nBrk; i++) EM_patchJmp(brkList[i], txtN);
+        nBrk = saveB; nCont = saveC;
+        return;
+      }
       int saveB = nBrk, saveC = nCont;
       int slo = newSlot(), shi = newSlot(), si = newSlot();
       genExpr(n->a->a, slo);
@@ -835,27 +1383,123 @@ static void genStmt(Node *n) {
       contList[nCont++] = EM_jmp();
       return;
     }
+    case N_ASSIGNFIELD: {
+      Node *base = n->a->a;
+      Type *rt = inferType(base);
+      if (rt && rt->kind == TY_PTR && rt->elem && rt->elem->kind == TY_RECORD) rt = rt->elem;
+      if (!rt || rt->kind != TY_RECORD) die("solid: field assignment requires a record");
+      int fi = fieldIdxOf(rt->name, n->a->s);
+      if (fi < 0) die("solid: unknown field");
+      int bs = newSlot();
+      genExpr(base, bs);
+      if (n->n == 0) {
+        int vs = newSlot();
+        genExpr(n->b, vs);
+        EM_loadAcc(bs);
+        EM_loadOp1(vs);
+        a_str(1, 0, 16 + 8 * fi);
+      } else {
+        static const char aops2[11] = {0, '+', '-', '*', '/', '%', '&', '|', '^', 0, 0};
+        char op = aops2[n->n];
+        if (!op) die("solid: bad assign op");
+        int tmp = newSlot();
+        genExpr(n->b, tmp);
+        EM_loadAcc(bs);
+        a_ldr(0, 0, 16 + 8 * fi);
+        EM_loadOp1(tmp);
+        emitBinOpR(op);
+        EM_loadToReg(1, bs);
+        a_str(0, 1, 16 + 8 * fi);
+      }
+      return;
+    }
+    case N_ASSIGNIDX: {
+      Node *ba = n->a->a;
+      Type *bt = inferType(ba);
+      if (!bt || (bt->kind != TY_ARRAY && bt->kind != TY_STR)) die("solid: indexed assignment requires an array or string");
+      int isArray = bt->kind == TY_ARRAY;
+      int bs = newSlot(), is = newSlot();
+      genExpr(ba, bs);
+      genExpr(n->a->b, is);
+      emitBoundsCheck(bs, is, isArray);
+      if (n->n == 0) {
+        int vs = newSlot();
+        genExpr(n->b, vs);
+        EM_loadAcc(bs);
+        EM_loadToReg(1, is);
+        if (isArray) {
+          emitIdxScale(1);
+          a_add_imm(0, 0, 16);
+          a_add_reg(2, 0, 1);
+          EM_loadOp1(vs);
+          a_str(1, 2, 0);
+        } else {
+          EM_loadToReg(2, vs);
+          a_strb_reg(2, 0, 1);
+        }
+      } else {
+        static const char aops3[11] = {0, '+', '-', '*', '/', '%', '&', '|', '^', 0, 0};
+        char op = aops3[n->n];
+        if (!op) die("solid: bad assign op");
+        int tmp = newSlot();
+        genExpr(n->b, tmp);
+        EM_loadAcc(bs);
+        EM_loadToReg(1, is);
+        if (isArray) { emitIdxScale(1); a_add_imm(0, 0, 16); a_add_reg(0, 0, 1); a_ldr(0, 0, 0); }
+        else a_ldrb_reg(0, 0, 1);
+        EM_loadOp1(tmp);
+        emitBinOpR(op);
+        EM_loadToReg(2, bs);
+        EM_loadToReg(3, is);
+        if (isArray) { a_mov_imm(4, 3); a_lslv(3, 3, 4); a_add_imm(2, 2, 16); a_add_reg(2, 2, 3); a_str(0, 2, 0); }
+        else a_strb_reg(0, 2, 3);
+      }
+      return;
+    }
+    case N_ASSIGNPTR: {
+      int ps = newSlot();
+      genExpr(n->a->a, ps);
+      if (n->n == 0) {
+        int vs = newSlot();
+        genExpr(n->b, vs);
+        EM_loadAcc(ps);
+        EM_loadOp1(vs);
+        a_str(1, 0, 0);
+      } else {
+        static const char aops4[11] = {0, '+', '-', '*', '/', '%', '&', '|', '^', 0, 0};
+        char op = aops4[n->n];
+        if (!op) die("solid: bad assign op");
+        int tmp = newSlot();
+        genExpr(n->b, tmp);
+        EM_loadAcc(ps);
+        a_ldr(0, 0, 0);
+        EM_loadOp1(tmp);
+        emitBinOpR(op);
+        EM_loadToReg(2, ps);
+        a_str(0, 2, 0);
+      }
+      return;
+    }
     case N_ASSIGN: {
       if (n->a->k != N_VAR) die("solid: assignment target not supported natively yet");
       int slot = findBind(n->a->s);
       if (slot < 0) die("solid: undefined variable");
       if (n->n == 0) {
         genExpr(n->b, slot);
+        Type *vt = findBindType(n->a->s);
+        Type *rt = inferType(n->b);
+        if (vt && rt && vt->kind == TY_ARRAY && rt->kind == TY_ARRAY && !vt->elem && rt->elem) {
+          for (int i = nbind - 1; i >= 0; i--) if (!strcmp(bindNames[i], n->a->s)) { bindTypes[i] = rt; break; }
+        }
         return;
       }
       static const char aops[11] = {0, '+', '-', '*', '/', '%', '&', '|', '^', '<', '>'};
       char op = aops[n->n];
       if (!op) die("solid: bad assign op");
+      if (op == '<' || op == '>') die("solid: shift-assign not supported natively yet");
       int tmp = newSlot();
       genExpr(n->b, tmp);
-      EM_loadAcc(slot);
-      EM_loadOp1(tmp);
-      if (op == '/') { EM_div(0); }
-      else if (op == '%') { EM_div(1); }
-      else if (op == '&' || op == '|' || op == '^') EM_bitwise(op);
-      else if (op == '<' || op == '>') die("solid: shift-assign not supported natively yet");
-      else EM_binArith(op);
-      EM_storeAcc(slot);
+      emitCompound(op, slot, tmp, slot);
       return;
     }
     default:
@@ -1119,12 +1763,15 @@ int main(int argc, char **argv) {
   dat = calloc(1, 24);
   for (int i = 0; i < prog->nkids; i++) {
     Node *f = prog->kids[i];
+    if (f->k == N_STATIC) die("solid: static globals not supported natively yet");
     if (f->k != N_FUNC) continue;
     if (findCFunc(f->s) >= 0) continue;
     if (nscf >= 256) die("too many functions");
     scf[nscf].name = f->s;
     scf[nscf].nparams = f->nkids;
     scf[nscf].codeOff = -1;
+    scf[nscf].ret = f->type;
+    for (int j = 0; j < f->nkids && j < 8; j++) scf[nscf].pparams[j] = f->kids[j]->s;
     nscf++;
   }
   gMainIdx = findCFunc("main");
@@ -1140,7 +1787,7 @@ int main(int argc, char **argv) {
     curSlots = f->nkids;
     nbind = 0;
     nBrk = 0; nCont = 0;
-    for (int j = 0; j < f->nkids; j++) bindSlot(f->kids[j]->s, j);
+    for (int j = 0; j < f->nkids; j++) bindSlotT(f->kids[j]->s, j, f->kids[j]->type);
     scf[idx].codeOff = txtN;
     EM_prologue();
     for (int j = 0; j < f->nkids; j++) a_str(j, 31, slotOff(j));

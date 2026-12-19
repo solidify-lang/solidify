@@ -1770,6 +1770,7 @@ static int vmBrkList[4096], vmContList[4096];
 static int vmNBrk, vmNCont;
 
 static int matchCtr;
+static int forCtr;
 static void gencode(Func *f, Node *n) {
   switch (n->k) {
     case N_BLOCK:
@@ -1852,7 +1853,9 @@ static void gencode(Func *f, Node *n) {
       return;
     }
     case N_FOR: {
-      int it = slotFor("__it");
+      char itbuf[32];
+      snprintf(itbuf, sizeof(itbuf), "__it%d", forCtr++);
+      int it = slotFor(itbuf);
       int svB = vmNBrk, svC = vmNCont;
       genexpr(f, n->a); emit(f, OP_ITSTART, 0); emit(f, OP_STORE, it);
       int start = f->n;
