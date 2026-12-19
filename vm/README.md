@@ -118,11 +118,17 @@ Both engines are lean by construction: AST nodes are ~270 bytes with
 growable child lists (no fixed per-node arrays), variable access in the
 stack VM compiles to direct frame-slot indexing, the register VM reuses
 dead registers per statement (functions of 5000+ statements compile),
-and the type checker allocates its scope tables on demand. A hello-world
-run peaks at ~3.3 MB RSS including libc; the VM binaries are 79 KB
-(stack) and 120 KB (register), stripped. In the toolchain repository,
-`BENCH.md` and `make bench` carry current measurements and a small
-`membench` RSS/time harness.
+and the type checker allocates its scope tables on demand. The stack VM
+also runs a superinstruction pass after codegen — fused
+compare-and-branch, loop-iterator steps, compound assigns, and constant
+stores — making tight `while`/`for` loops up to 2.5x faster and, on
+loop-centric code, faster than the register VM (5M-iteration
+accumulator: 4.76 s -> 1.93 s vs the register VM's 2.80 s; outputs
+byte-identical across the whole corpus). A hello-world run peaks at
+~3.3 MB RSS including libc; the VM binaries are 79 KB (stack) and
+120 KB (register), stripped. In the toolchain repository, `BENCH.md`
+and `make bench` carry current measurements and a small `membench`
+RSS/time harness.
 
 Known limits: the register VM encodes operands in 8 bits, so a function
 cannot hold more than 255 simultaneously live registers (no spilling);
@@ -189,6 +195,8 @@ Interleaved benchmarks on the development device (minimum wall time,
 identical results): fib(27) — C 8.4 ms, register VM 22.4 ms, stack VM
 40.8 ms; 2M-iteration LCG — C 9.2 ms, register VM 65.2 ms, stack VM
 138.4 ms; sieve x200 — C 6.2 ms, register VM 21.2 ms, stack VM 28.7 ms.
+(These stack-VM numbers predate the superinstruction pass; since then
+recursion is ~5% faster and tight loops up to 2.5x faster.)
 Native C is faster because it has no instruction dispatch; the VMs
 trade that for portability, a 167 KB total toolchain footprint, and
 about 20 ms end-to-end compile latency.

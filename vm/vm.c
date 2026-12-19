@@ -1506,10 +1506,14 @@ enum {
   OP_ARRLIT, OP_IDXGET, OP_IDXSET, OP_SLICE, OP_DUP, OP_SWAP, OP_ROT3, OP_ITNEXTIDX, OP_ITEND,
   OP_RECLIT, OP_FIELD, OP_FIELDSET, OP_ENUM, OP_TAGEQ, OP_PAYLOAD, OP_CALLM,
   OP_DEREF, OP_DEREFSET, OP_ADDR, OP_ADDRG, OP_ADDRFIELD, OP_ADDRIDX,
-  OP_LOADG, OP_STOREG, OP_NOT, OP_BNOT, OP_ARREXTEND
+  OP_LOADG, OP_STOREG, OP_NOT, OP_BNOT, OP_ARREXTEND,
+  OP_LOADJZ,
+  OP_JEQC, OP_JNEC, OP_JLTC, OP_JLEC, OP_JGTC, OP_JGEC,
+  OP_JEQL, OP_JNEL, OP_JLTL, OP_JLEL, OP_JGTL, OP_JGEL,
+  OP_STOREC, OP_LOADIT, OP_LOADITX, OP_BINLOAD, OP_BINCONST
 };
 
-typedef struct { int op; int a; int b; } Ins;
+typedef struct { int op; int a; int b; int c; } Ins;
 typedef struct { Ins *code; int n; int cap; char *params[64]; int nparams; int nlocals; } Func;
 
 static Func funcs[256];
@@ -1541,9 +1545,9 @@ static void growCode(Func *f) {
   f->code = nc; f->cap = ncap;
 }
 static void emit(Func *f, int op, int a) {
-  growCode(f); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = 0; f->n++; }
+  growCode(f); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = 0; f->code[f->n].c = 0; f->n++; }
 static void emit2(Func *f, int op, int a, int b) {
-  growCode(f); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = b; f->n++; }
+  growCode(f); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = b; f->code[f->n].c = 0; f->n++; }
 static int emitj(Func *f, int op) { emit(f, op, 0); return f->n - 1; }
 static void patch(Func *f, int at, int to) { f->code[at].a = to; }
 
@@ -1969,6 +1973,128 @@ static unsigned char *vmAlloc(long long n) {
   return p;
 }
 
+static int supcmpkind(int op) {
+  switch (op) {
+    case OP_EQ: return 0;
+    case OP_NE: return 1;
+    case OP_LT: return 2;
+    case OP_LE: return 3;
+    case OP_GT: return 4;
+    case OP_GE: return 5;
+    default: return -1;
+  }
+}
+static int binkind(int op) {
+  switch (op) {
+    case OP_ADD: return 0;
+    case OP_SUB: return 1;
+    case OP_MUL: return 2;
+    case OP_DIV: return 3;
+    case OP_MOD: return 4;
+    case OP_BAND: return 5;
+    case OP_BOR: return 6;
+    case OP_BXOR: return 7;
+    case OP_SHL: return 8;
+    case OP_SHR: return 9;
+    default: return -1;
+  }
+}
+static int cmpfalse(int k, Value x, Value y) {
+  switch (k) {
+    case 0: return !(x.k == V_STR && y.k == V_STR ? !strcmp(x.s, y.s) : asint(x) == asint(y));
+    case 1: return !(x.k == V_STR && y.k == V_STR ? !strcmp(x.s, y.s) : asint(x) != asint(y));
+    case 2: return !(asint(x) < asint(y));
+    case 3: return !(asint(x) <= asint(y));
+    case 4: return !(asint(x) > asint(y));
+    default: return !(asint(x) >= asint(y));
+  }
+}
+static Value binval(int k, Value x, Value y) {
+  switch (k) {
+    case 0:
+      if (x.k == V_STR && y.k == V_STR) {
+        size_t lx = strlen(x.s), ly = strlen(y.s);
+        char *nb = malloc(lx + ly + 1);
+        if (!nb) die("out of memory");
+        memcpy(nb, x.s, lx); memcpy(nb + lx, y.s, ly + 1);
+        return mkstr(nb);
+      }
+      return mkint(asint(x) + asint(y));
+    case 1: return mkint(asint(x) - asint(y));
+    case 2: return mkint(asint(x) * asint(y));
+    case 3: { long long b = asint(y); if (!b) die("division by zero"); return mkint(asint(x) / b); }
+    case 4: { long long b = asint(y); if (!b) die("division by zero"); return mkint(asint(x) % b); }
+    case 5: return mkint(asint(x) & asint(y));
+    case 6: return mkint(asint(x) | asint(y));
+    case 7: return mkint(asint(x) ^ asint(y));
+    case 8: return mkint(asint(x) << (asint(y) & 63));
+    default: return mkint(asint(x) >> (asint(y) & 63));
+  }
+}
+static void superopt(Func *f) {
+  int n = f->n;
+  if (n < 2) return;
+  char *istgt = calloc((size_t)n + 1, 1);
+  if (!istgt) die("out of memory");
+  for (int i = 0; i < n; i++)
+    if (f->code[i].op == OP_JMP || f->code[i].op == OP_JZ) {
+      int t = f->code[i].a;
+      if (t >= 0 && t <= n) istgt[t] = 1;
+    }
+  Ins *out = malloc(sizeof(Ins) * (size_t)(n + 1));
+  int *map = malloc(sizeof(int) * (size_t)(n + 1));
+  if (!out || !map) die("out of memory");
+  int no = 0, i = 0;
+  while (i < n) {
+    Ins *c = f->code;
+    int glen = 0, gop = -1, ga = 0, gb = 0, gc = 0;
+    if (c[i].op == OP_LOAD && i + 2 < n && c[i + 1].op == OP_ITNEXT && c[i + 2].op == OP_JZ) {
+      gop = OP_LOADIT; ga = c[i].a; gc = c[i + 2].a; glen = 3;
+    } else if (c[i].op == OP_LOAD && i + 2 < n && c[i + 1].op == OP_ITNEXTIDX && c[i + 2].op == OP_JZ) {
+      gop = OP_LOADITX; ga = c[i].a; gc = c[i + 2].a; glen = 3;
+    } else if (c[i].op == OP_LOAD && i + 1 < n && c[i + 1].op == OP_JZ) {
+      gop = OP_LOADJZ; ga = c[i].a; gb = c[i + 1].a; glen = 2;
+    } else if (c[i].op == OP_LOAD && i + 3 < n && c[i + 1].op == OP_PUSH && c[i + 3].op == OP_JZ) {
+      int k = supcmpkind(c[i + 2].op);
+      if (k >= 0) { gop = OP_JEQC + k; ga = c[i].a; gb = c[i + 1].a; gc = c[i + 3].a; glen = 4; }
+    } else if (c[i].op == OP_LOAD && i + 3 < n && c[i + 1].op == OP_LOAD && c[i + 3].op == OP_JZ) {
+      int k = supcmpkind(c[i + 2].op);
+      if (k >= 0) { gop = OP_JEQL + k; ga = c[i].a; gb = c[i + 1].a; gc = c[i + 3].a; glen = 4; }
+    } else if (c[i].op == OP_LOAD && i + 3 < n && c[i + 1].op == OP_LOAD && c[i + 3].op == OP_STORE && c[i + 3].a == c[i].a) {
+      int k = binkind(c[i + 2].op);
+      if (k >= 0) { gop = OP_BINLOAD; ga = c[i].a; gb = c[i + 1].a; gc = k; glen = 4; }
+    } else if (c[i].op == OP_LOAD && i + 3 < n && c[i + 1].op == OP_PUSH && c[i + 3].op == OP_STORE && c[i + 3].a == c[i].a) {
+      int k = binkind(c[i + 2].op);
+      if (k >= 0) { gop = OP_BINCONST; ga = c[i].a; gb = c[i + 1].a; gc = k; glen = 4; }
+    } else if (c[i].op == OP_PUSH && i + 1 < n && c[i + 1].op == OP_STORE) {
+      gop = OP_STOREC; ga = c[i + 1].a; gb = c[i].a; glen = 2;
+    }
+    if (glen > 1)
+      for (int t = i + 1; t < i + glen; t++) if (istgt[t]) { glen = 0; break; }
+    if (glen > 1) {
+      out[no].op = gop; out[no].a = ga; out[no].b = gb; out[no].c = gc;
+      for (int t = i; t < i + glen; t++) map[t] = no;
+      no++; i += glen;
+    } else {
+      out[no] = c[i]; map[i] = no; no++; i++;
+    }
+  }
+  map[n] = no;
+  for (int j = 0; j < no; j++) {
+    int op = out[j].op;
+    if (op == OP_JMP || op == OP_JZ) out[j].a = map[out[j].a];
+    else if (op == OP_LOADJZ) out[j].b = map[out[j].b];
+    else if (op == OP_LOADIT || op == OP_LOADITX) out[j].c = map[out[j].c];
+    else if ((op >= OP_JEQC && op <= OP_JGEC) || (op >= OP_JEQL && op <= OP_JGEL)) out[j].c = map[out[j].c];
+  }
+  f->n = no;
+  free(f->code);
+  f->code = out;
+  f->cap = no;
+  free(map);
+  free(istgt);
+}
+
 static void builtin_print(Value v, int nl) {
   if (v.k == V_STR) fputs(v.s, stdout);
   else printf("%lld", v.i);
@@ -2268,6 +2394,46 @@ static void runfunc(int idx, int argc, Value *args) {
         push(mkarrOf(na));
         break;
       }
+      case OP_LOADJZ:
+        if (!asint(stack[fr->base + in.a])) fr->ip = in.b;
+        break;
+      case OP_JEQC: if (cmpfalse(0, stack[fr->base + in.a], consts[in.b])) fr->ip = in.c; break;
+      case OP_JNEC: if (cmpfalse(1, stack[fr->base + in.a], consts[in.b])) fr->ip = in.c; break;
+      case OP_JLTC: if (cmpfalse(2, stack[fr->base + in.a], consts[in.b])) fr->ip = in.c; break;
+      case OP_JLEC: if (cmpfalse(3, stack[fr->base + in.a], consts[in.b])) fr->ip = in.c; break;
+      case OP_JGTC: if (cmpfalse(4, stack[fr->base + in.a], consts[in.b])) fr->ip = in.c; break;
+      case OP_JGEC: if (cmpfalse(5, stack[fr->base + in.a], consts[in.b])) fr->ip = in.c; break;
+      case OP_JEQL: if (cmpfalse(0, stack[fr->base + in.a], stack[fr->base + in.b])) fr->ip = in.c; break;
+      case OP_JNEL: if (cmpfalse(1, stack[fr->base + in.a], stack[fr->base + in.b])) fr->ip = in.c; break;
+      case OP_JLTL: if (cmpfalse(2, stack[fr->base + in.a], stack[fr->base + in.b])) fr->ip = in.c; break;
+      case OP_JLEL: if (cmpfalse(3, stack[fr->base + in.a], stack[fr->base + in.b])) fr->ip = in.c; break;
+      case OP_JGTL: if (cmpfalse(4, stack[fr->base + in.a], stack[fr->base + in.b])) fr->ip = in.c; break;
+      case OP_JGEL: if (cmpfalse(5, stack[fr->base + in.a], stack[fr->base + in.b])) fr->ip = in.c; break;
+      case OP_STOREC:
+        stack[fr->base + in.a] = consts[in.b];
+        break;
+      case OP_LOADIT: {
+        int id = (int)asint(stack[fr->base + in.a]);
+        if (itidx[id] >= ithi[id]) { fr->ip = in.c; break; }
+        if (itArr[id]) push(itArr[id][itidx[id]++]);
+        else push(mkint(itidx[id]++));
+        break;
+      }
+      case OP_LOADITX: {
+        int id = (int)asint(stack[fr->base + in.a]);
+        if (itidx[id] >= ithi[id]) { push(mkint(0)); push(mkint(0)); fr->ip = in.c; break; }
+        int cur = itidx[id]++;
+        push(mkint(cur));
+        if (itArr[id]) push(itArr[id][cur]);
+        else push(mkint(cur));
+        break;
+      }
+      case OP_BINLOAD:
+        stack[fr->base + in.a] = binval(in.c, stack[fr->base + in.a], stack[fr->base + in.b]);
+        break;
+      case OP_BINCONST:
+        stack[fr->base + in.a] = binval(in.c, stack[fr->base + in.a], consts[in.b]);
+        break;
       case OP_POP: pop(); break;
       default: die("bad opcode");
     }
@@ -2304,6 +2470,7 @@ int main(int argc, char **argv) {
     funcs[idx].nlocals = fslotN;
     emit(&funcs[idx], OP_PUSH, constidx(mkint(0)));
     emit(&funcs[idx], OP_RET, 0);
+    superopt(&funcs[idx]);
   }
   int initidx = -1;
   if (nGNAMES > 0) {
@@ -2320,6 +2487,7 @@ int main(int argc, char **argv) {
     inf->nlocals = fslotN;
     emit(inf, OP_PUSH, constidx(mkint(0)));
     emit(inf, OP_RET, 0);
+    superopt(inf);
   }
   int mainidx = -1;
   for (int i = 0; i < nfunc; i++) if (!strcmp(funcnames[i], "main")) mainidx = i;
